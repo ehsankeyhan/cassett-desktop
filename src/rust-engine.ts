@@ -50,6 +50,8 @@ export type DeckState = {
   /** Integrated loudness from the analysis, and the trim AutoGain adds to bring it to -14 LUFS. */
   lufs: number | null;
   autoGainDb: number;
+  /** The bass AutoMix holds while it swaps the low end between the decks (null: the knob's own). */
+  autoEq: number | null;
   startMs: number;
   endMs: number;
   peaks: Peaks | null;
@@ -85,7 +87,7 @@ export type DeckState = {
 
 const blank = (keyLock: boolean): DeckState => ({
   track: null, status: 'empty', progress: 0, playing: false, duration: 0, tempo: 0, tempoRange: DEFAULT_DJ_SETTINGS.tempoRange, keyLock, synced: false,
-  bpm: null, listedBpm: null, lufs: null, autoGainDb: 0, estimated: false, camelot: null, standardKey: null, beatsMs: [], downbeatsMs: [], vocals: null,
+  bpm: null, listedBpm: null, lufs: null, autoGainDb: 0, autoEq: null, estimated: false, camelot: null, standardKey: null, beatsMs: [], downbeatsMs: [], vocals: null,
   startMs: 0, endMs: 0, peaks: null, cue: 0, hotCues: Array(8).fill(null), loop: null, gain: 0,
   eq: { high: 0, mid: 0, low: 0 }, filter: 0, volume: .85, effect: null, effectAmount: .5, effectX: .5, padMode: 'cues', vinyl: true, slip: false, quant: true, sampleBeat: true, sampleLoop: false, fxBeat: true, loopIn: null, tapped: false, pfl: false, loopSize: 4,
 });
@@ -662,7 +664,7 @@ export class DjDeck extends Emitter {
     this.send({ type: 'pitch', semitones: 0 });
     if (this.brake !== 1 || this.speed !== 1) { this.brake = 1; this.speed = 1; this.writeRate(); }
   }
-  setAutoEq(value: number | null) { if (value !== this.autoEq) { this.autoEq = value; this.applyMix(); } }
+  setAutoEq(value: number | null) { if (value !== this.autoEq) { this.autoEq = value; this.patch({ autoEq: value }); this.applyMix(); } }
 
   /** Called by the engine's clock. */
   tick(leader: DjDeck | null) {

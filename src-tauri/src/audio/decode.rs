@@ -15,17 +15,25 @@ pub struct Pcm {
     /// Interleaved stereo.
     pub samples: Vec<i16>,
     pub rate: u32,
+    /// What one step of `samples` is worth: 1/32768, or more for audio that goes past full scale
+    /// (separated stems and their sum often do), so nothing is clipped on the way in.
+    pub scale: f32,
 }
 
 impl Pcm {
     pub const SCALE: f32 = 1.0 / 32768.0;
 
     pub fn from_track(track: &Track) -> Self {
+        let peak = track.samples.iter().fold(0f32, |m, v| if v.is_finite() { m.max(v.abs()) } else { m });
+        let headroom = peak.max(1.0);
         // TPDF dither: the rounding error becomes a constant, inaudible hiss instead of distortion.
         let mut seed = 0x9E37_79B9u32;
         let mut noise = || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; (seed as f32 / u32::MAX as f32) - 0.5 };
-        let samples = track.samples.iter().map(|v| (v * 32767.0 + noise() + noise()).round().clamp(-32768.0, 32767.0) as i16).collect();
-        Self { samples, rate: track.rate }
+        let samples = track.samples.iter().map(|v| {
+            let v = if v.is_finite() { *v / headroom } else { 0.0 };
+            (v * 32767.0 + noise() + noise()).round().clamp(-32768.0, 32767.0) as i16
+        }).collect();
+        Self { samples, rate: track.rate, scale: Self::SCALE * headroom }
     }
 }
 

@@ -501,7 +501,7 @@ mod tests {
         let (mut mixer, mut tx, _m, _t) = rig();
         start(&mut tx, 0, sine(440.0, RATE, 10.0), 1.0, false);
         run(&mut mixer, 0.5);
-        let silent = Arc::new(Pcm { samples: vec![0; RATE as usize * 20], rate: RATE });
+        let silent = Arc::new(Pcm { samples: vec![0; RATE as usize * 20], rate: RATE, scale: Pcm::SCALE });
         let stems = Box::new([sine(300.0, RATE, 10.0), sine(1000.0, RATE, 10.0), silent.clone(), silent]);
         tx.push(Command::Stems(0, sine(440.0, RATE, 10.0), stems)).ok();
         tx.push(Command::StemGains(0, [0.0, 1.0, 1.0, 1.0])).ok();

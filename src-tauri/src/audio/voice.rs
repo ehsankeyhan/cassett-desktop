@@ -30,6 +30,17 @@ fn sinc_table() -> &'static [f32] {
     }).collect())
 }
 
+/// Stereo at fractional frame `pos`, Catmull-Rom between its four neighbours.
+#[inline]
+fn cubic(samples: &Source, pos: f64) -> [f32; 2] {
+    let at = pos as usize;
+    let t = (pos - at as f64) as f32;
+    [0, 1].map(|c| {
+        let (a, b, d, e) = (samples.at(at.saturating_sub(1), c), samples.at(at, c), samples.at(at + 1, c), samples.at(at + 2, c));
+        b + 0.5 * t * (d - a + t * (2.0 * a - 5.0 * b + 4.0 * d - e + t * (3.0 * (b - d) + e - a)))
+    })
+}
+
 /// Stereo at fractional frame `pos`, low-passed to 1/`step` of the source's Nyquist (`step` ≥ 1).
 #[inline]
 fn band_limited(samples: &Source, pos: f64, step: f64) -> [f32; 2] {
@@ -56,6 +67,7 @@ fn band_limited(samples: &Source, pos: f64, step: f64) -> [f32; 2] {
 
 struct Source<'a> {
     full: &'a [i16],
+    full_scale: f32,
     stems: Option<&'a [Arc<Pcm>; STEMS]>,
     gains: [f32; STEMS],
 }
@@ -65,8 +77,10 @@ impl Source<'_> {
     fn at(&self, frame: usize, channel: usize) -> f32 {
         let index = frame * 2 + channel;
         match self.stems {
-            None => self.full.get(index).map_or(0.0, |v| *v as f32 * Pcm::SCALE),
-            Some(stems) => stems.iter().zip(self.gains).map(|(stem, gain)| stem.samples.get(index).map_or(0.0, |v| *v as f32 * Pcm::SCALE) * gain).sum(),
+            // All four parts at full level are the song itself: one read instead of four.
+            Some(stems) if !self.gains.iter().all(|g| (g - 1.0).abs() < 1e-4) =>
+                stems.iter().zip(self.gains).map(|(stem, gain)| stem.samples.get(index).map_or(0.0, |v| *v as f32 * stem.scale) * gain).sum(),
+            _ => self.full.get(index).map_or(0.0, |v| *v as f32 * self.full_scale),
         }
     }
 }
@@ -264,8 +278,11 @@ impl Voice {
         }
         let moving = self.speed.abs() as f32;
         let level = self.level * (moving / 0.012).min(1.0).sqrt();
-        let step = (self.speed.abs() * self.ratio()).max(1.0);
-        let value = band_limited(samples, self.pos, step);
+        let step = self.speed.abs() * self.ratio();
+        // Reading slower than the file's own rate (normal play of a 44.1 kHz song at 48 kHz, a
+        // slow drag) cannot fold anything back: four-point interpolation is enough there, and
+        // costs a quarter of the filter. The filter is for reading faster (scratching, fast cue).
+        let value = if step <= 1.02 { cubic(samples, self.pos) } else { band_limited(samples, self.pos, step) };
         out[0] = value[0] * level;
         out[1] = value[1] * level;
     }
@@ -364,7 +381,7 @@ impl Voice {
         let stems = self.stems.clone();
         // A block's worth of smoothing: switching a stem off fades rather than clicks.
         for (now, target) in self.stem_now.iter_mut().zip(self.stem_gains) { *now += (target - *now) * 0.35; }
-        let samples = &Source { full: &track.samples[..], stems: stems.as_ref(), gains: self.stem_now };
+        let samples = &Source { full: &track.samples[..], full_scale: track.scale, stems: stems.as_ref(), gains: self.stem_now };
         if let Some(target) = self.scrub {
             self.render_scrub(samples, out, target);
         } else if self.playing || self.speed != 0.0 {
@@ -401,7 +418,7 @@ mod scratch_sound {
     fn rms_at(freq: f64, speed: f64) -> f64 {
         let rate = 44_100.0;
         let full: Vec<i16> = (0..120_000).flat_map(|i| { let v = ((2.0 * std::f64::consts::PI * freq * i as f64 / rate).sin() * 32767.0) as i16; [v, v] }).collect();
-        let source = Source { full: &full, stems: None, gains: [1.0; STEMS] };
+        let source = Source { full: &full, full_scale: Pcm::SCALE, stems: None, gains: [1.0; STEMS] };
         let step = speed * rate / 48_000.0;
         let (mut pos, mut sum, mut n) = (200.0, 0.0, 0.0);
         while pos < 50_000.0 { let v = band_limited(&source, pos, step.max(1.0))[0] as f64; sum += v * v; n += 1.0; pos += step; }
