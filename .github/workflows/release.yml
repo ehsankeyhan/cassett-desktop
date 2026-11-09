@@ -7,6 +7,7 @@
 # Run it from the Actions tab (Run workflow). It needs these repository secrets:
 #   WEB_REPO_TOKEN        read access to ehsankeyhan/cassett-iran (the console is the web app's code)
 #   S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, S3_BUCKET_NAME, S3_ENDPOINT, S3_REGION
+#   ARVAN_CDN_API_KEY     to purge the CDN's copies after the upload (ARVAN_CDN_DOMAIN, default cassett.app)
 # and optionally the variable WEB_REF (the cassett-iran branch to build against).
 
 name: Desktop release
@@ -197,4 +198,23 @@ jobs:
               --acl public-read --content-type "$type" --cache-control "no-cache" \
               --content-disposition "attachment; filename=\"Cassett-$name\""
             echo "uploaded downloads/desktop/$name"
+            echo "https://host.cassett.app/downloads/desktop/$name" >> uploaded.txt
           done
+
+      # The CDN in front of host.cassett.app still holds the old installers under the same names:
+      # purge just these files, as the web app purges its own (server/storage/purgeTrackAudioCdn.ts).
+      - name: Purge CDN cache
+        env:
+          ARVAN_CDN_API_KEY: ${{ secrets.ARVAN_CDN_API_KEY }}
+          ARVAN_CDN_DOMAIN: ${{ secrets.ARVAN_CDN_DOMAIN || 'cassett.app' }}
+        run: |
+          set -euo pipefail
+          if [ ! -s uploaded.txt ]; then echo "nothing uploaded, nothing to purge"; exit 0; fi
+          urls=$(jq -R . uploaded.txt | jq -s -c .)
+          body=$(jq -n -c --argjson urls "$urls" '{purge: "individual", purge_urls: $urls}')
+          # The response is not printed: it can echo account details.
+          status=$(curl -sS -o /dev/null -w '%{http_code}' --retry 4 --retry-all-errors -X POST \
+            "https://napi.arvancloud.ir/cdn/4.0/domains/$ARVAN_CDN_DOMAIN/caching/purge" \
+            -H "Authorization: Apikey $ARVAN_CDN_API_KEY" -H "Content-Type: application/json" -d "$body")
+          if [ "$status" -lt 200 ] || [ "$status" -ge 300 ]; then echo "CDN purge failed (HTTP $status)"; exit 1; fi
+          echo "purged:"; cat uploaded.txt
