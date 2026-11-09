@@ -17,13 +17,23 @@ document.documentElement.dataset.chrome = MAC ? 'mac' : 'windows';
 /** Where we are in this window's history, so Back and Forward know when there is nowhere to go. */
 let at = 0, furthest = 0;
 const listeners = new Set<() => void>();
-const changed = () => listeners.forEach(fn => fn());
+// The DJ console is a full page load, so the place in history is kept across loads in this tab:
+// coming back to an entry reads its own number, and a new entry follows the last one.
+const KEY = 'cassett:chrome-history';
+const save = () => { try { sessionStorage.setItem(KEY, JSON.stringify({ at, furthest })); } catch { /* Private storage. */ } };
+const changed = () => { save(); listeners.forEach(fn => fn()); };
 {
   const stamp = (state: unknown, i: number) => ({ ...(state && typeof state === 'object' ? state : {}), __chrome: i });
   const push = history.pushState.bind(history), replace = history.replaceState.bind(history);
+  let saved: { at: number; furthest: number } | null = null;
+  try { saved = JSON.parse(sessionStorage.getItem(KEY) ?? 'null'); } catch { /* None yet. */ }
+  const own = (history.state as { __chrome?: number } | null)?.__chrome;
+  if (typeof own === 'number') { at = own; furthest = Math.max(own, saved?.furthest ?? own); }
+  else if (saved && history.length > 1) { at = saved.at + 1; furthest = at; }
   history.pushState = (state, title, url) => { at += 1; furthest = at; push(stamp(state, at), title, url); changed(); };
   history.replaceState = (state, title, url) => { replace(stamp(state, at), title, url); };
-  replace(stamp(history.state, 0), '');
+  replace(stamp(history.state, at), '');
+  save();
   window.addEventListener('popstate', event => {
     const i = (event.state as { __chrome?: number } | null)?.__chrome;
     if (typeof i === 'number') at = i;
