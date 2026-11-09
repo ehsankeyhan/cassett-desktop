@@ -8,7 +8,7 @@ set -e
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-get() { curl -fsSL --retry 5 -o "$work/$2" "$1"; }
+get() { curl -fsSL --retry 8 --retry-delay 5 --retry-all-errors --connect-timeout 30 -o "$work/$2" "$1"; }
 
 get https://files.pythonhosted.org/packages/d7/55/b511099a435972b86b5d04ef374cdca8de920311cc979180029b80145bf5/onnxruntime-1.31.1-cp314-cp314-macosx_14_0_arm64.whl arm.whl
 get https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-osx-x86_64-1.23.2.tgz intel.tgz

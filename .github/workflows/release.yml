@@ -93,22 +93,33 @@ jobs:
         working-directory: cassett-desktop
         run: npm ci --no-audit --no-fund
 
-      # ONNX Runtime (and DirectML on Windows) for the stem and analysis models.
+      # ONNX Runtime (and DirectML on Windows) for the stem and analysis models, kept between runs
+      # so a slow download server only matters when the versions change.
+      - name: Cache ONNX Runtime
+        id: ort
+        uses: actions/cache@v4
+        with:
+          path: |
+            cassett-desktop/src-tauri/resources/*.dylib
+            cassett-desktop/src-tauri/resources/windows
+          key: ort-${{ runner.os }}-${{ hashFiles('cassett-desktop/tools/fetch-onnxruntime.sh', 'cassett-desktop/.github/workflows/release.yml') }}
+
       - name: Fetch ONNX Runtime (macOS)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && steps.ort.outputs.cache-hit != 'true'
         working-directory: cassett-desktop
         run: zsh tools/fetch-onnxruntime.sh
 
       - name: Fetch ONNX Runtime and DirectML (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.ort.outputs.cache-hit != 'true'
         working-directory: cassett-desktop
         shell: pwsh
         run: |
           $work = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "ort")
           $out = "src-tauri/resources/windows"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
-          Invoke-WebRequest https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.24.4/microsoft.ml.onnxruntime.directml.1.24.4.nupkg -OutFile "$work/ort.zip"
-          Invoke-WebRequest https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg -OutFile "$work/dml.zip"
+          $get = { param($url, $file) Invoke-WebRequest $url -OutFile $file -MaximumRetryCount 8 -RetryIntervalSec 5 }
+          & $get https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.24.4/microsoft.ml.onnxruntime.directml.1.24.4.nupkg "$work/ort.zip"
+          & $get https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg "$work/dml.zip"
           Expand-Archive "$work/ort.zip" "$work/ort"
           Expand-Archive "$work/dml.zip" "$work/dml"
           Copy-Item "$work/ort/runtimes/win-x64/native/onnxruntime.dll" $out
