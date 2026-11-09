@@ -53,8 +53,17 @@ class PeakMeter {
   getFloatTimeDomainData(target: Float32Array) { target[0] = this.peak; }
 }
 
+// Everything the console says to the audio engine in one turn of the event loop (a fader sweep, a
+// controller burst) goes in one trip, in order: on Windows each trip costs about a millisecond.
+let outbox: Record<string, unknown>[] = [];
+const flushAudio = () => {
+  const messages = outbox;
+  outbox = [];
+  void invoke('audio_send_many', { messages }).catch(error => console.error('[dj]', error));
+};
 const audio = (message: Record<string, unknown>) => {
-  void invoke('audio_send', { message }).catch(error => console.error('[dj]', message.type, error));
+  if (!outbox.length) queueMicrotask(flushAudio);
+  outbox.push(message);
 };
 
 """)

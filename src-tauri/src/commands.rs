@@ -55,6 +55,22 @@ pub enum Message {
 #[tauri::command]
 pub fn audio_send(state: State<AudioState>, message: Message) -> Result<(), String> {
     let mut engine = state.engine.lock().map_err(|e| e.to_string())?;
+    send_one(&mut engine, message)
+}
+
+/// Every message the page produced in one turn (a fader sweep, a controller burst), in order:
+/// one trip instead of one each.
+#[tauri::command]
+pub fn audio_send_many(state: State<AudioState>, messages: Vec<Message>) -> Result<(), String> {
+    let mut engine = state.engine.lock().map_err(|e| e.to_string())?;
+    let mut first_error = None;
+    for message in messages {
+        if let Err(error) = send_one(&mut engine, message) { first_error.get_or_insert(error); }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+fn send_one(engine: &mut Engine, message: Message) -> Result<(), String> {
     let command = match message {
         Message::Attach { deck, seq } => {
             let track = engine.pending.get_mut(deck).and_then(Option::take).ok_or("nothing loaded")?;

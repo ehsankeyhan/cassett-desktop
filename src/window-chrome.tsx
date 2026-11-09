@@ -110,9 +110,7 @@ const DRAG_AREAS = ['.navigation__header', '[class*="h-[64px]"].absolute', '.dj_
 
 function useDragAreas() {
   useEffect(() => {
-    let queued = false;
     const mark = () => {
-      queued = false;
       for (const el of document.querySelectorAll<HTMLElement>(DRAG_AREAS.join(','))) {
         if (!el.hasAttribute('data-tauri-drag-region')) el.setAttribute('data-tauri-drag-region', '');
       }
@@ -127,10 +125,15 @@ function useDragAreas() {
         sidebar.appendChild(grip);
       }
     };
+    // Pages change a few times a minute; the DJ console changes the page hundreds of times a
+    // second, so a DOM observer would run all the time. A look on navigation and once a second
+    // is enough.
     mark();
-    const watch = new MutationObserver(() => { if (!queued) { queued = true; requestAnimationFrame(mark); } });
-    watch.observe(document.body, { childList: true, subtree: true });
-    return () => watch.disconnect();
+    const timer = setInterval(mark, 1000);
+    const onNavigate = () => requestAnimationFrame(mark);
+    window.addEventListener('popstate', onNavigate);
+    listeners.add(onNavigate);
+    return () => { clearInterval(timer); window.removeEventListener('popstate', onNavigate); listeners.delete(onNavigate); };
   }, []);
 }
 

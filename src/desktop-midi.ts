@@ -16,7 +16,8 @@ class Input {
     this.handler = handler;
     if (handler && !this.listening) {
       this.listening = true;
-      const onMessage = new Channel<number[]>(bytes => this.handler?.({ data: new Uint8Array(bytes) }));
+      // Rust sends messages in batches (see midi.rs): each goes to the handler in order.
+      const onMessage = new Channel<number[][]>(batch => { for (const bytes of batch) this.handler?.({ data: new Uint8Array(bytes) }); });
       void invoke('midi_listen', { id: this.id, onMessage }).catch(() => { this.listening = false; });
     } else if (!handler && this.listening) {
       this.listening = false;

@@ -146,9 +146,9 @@ fn reported_us(info: &cpal::OutputCallbackInfo) -> u64 {
 }
 
 /// Frames the render thread works in, and how far ahead of the device it keeps the ring: enough to
-/// ride out a key-lock burst several times longer than one callback.
+/// ride out a burst (the worst measured, key lock, is about 1 ms) with little added latency (10 ms).
 const RENDER_BLOCK: usize = 256;
-const RENDER_AHEAD: usize = RENDER_BLOCK * 3;
+const RENDER_AHEAD: usize = RENDER_BLOCK * 2;
 
 /// The mixer runs here, on its own real-time thread, rendering ahead into a ring the device reads.
 /// The device callback then only copies, so no burst of work (Rubber Band, a stem load) can make it
@@ -166,7 +166,9 @@ impl RenderThread {
             let capacity = ring.buffer().capacity() / 4;
             while !quit.load(Relaxed) {
                 // At least two of the device's own callbacks ahead: some Windows drivers ask for 1024.
-                let ahead = RENDER_AHEAD.max(timing.master_callback_frames.load(Relaxed) as usize * 2).min(capacity - RENDER_BLOCK);
+                // One device callback plus a block in hand: WASAPI's shared mode asks for 10 ms
+                // (480 frames) at a time, and twice that only added latency.
+                let ahead = RENDER_AHEAD.max(timing.master_callback_frames.load(Relaxed) as usize + RENDER_BLOCK).min(capacity - RENDER_BLOCK);
                 while capacity - ring.slots() / 4 < ahead && ring.slots() >= RENDER_BLOCK * 4 {
                     match mixer.try_lock() {
                         Ok(mut mixer) => {

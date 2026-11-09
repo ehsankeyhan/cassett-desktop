@@ -123,6 +123,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::audio_send,
+            commands::audio_send_many,
             commands::sampler_load,
             commands::sampler_play,
             commands::sampler_stop,

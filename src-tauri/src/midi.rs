@@ -1,5 +1,6 @@
 //! MIDI controllers, for the Web MIDI stand-in in `src/desktop-midi.ts` (WebKit has no Web MIDI).
 
+use std::sync::{atomic::{AtomicBool, Ordering::SeqCst}, Arc, Condvar};
 use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -20,7 +21,8 @@ pub struct Ports {
 
 #[derive(Default)]
 pub struct MidiState {
-    inputs: Mutex<HashMap<String, MidiInputConnection<()>>>,
+    /// Each open input, and the flag that stops its sender thread.
+    inputs: Mutex<HashMap<String, (MidiInputConnection<()>, Arc<AtomicBool>)>>,
     outputs: Mutex<HashMap<String, MidiOutputConnection>>,
 }
 
@@ -60,20 +62,49 @@ pub fn midi_ports() -> Result<Ports, String> {
     })
 }
 
+/// Messages reach the page in batches, at most every 2 ms: a jog wheel sends hundreds a second,
+/// and one trip to the page each (about a millisecond on Windows) queued up into a lag behind the
+/// hand. A batch carries them all, in order.
+const BATCH_EVERY: std::time::Duration = std::time::Duration::from_millis(2);
+
 #[tauri::command]
-pub fn midi_listen(state: State<MidiState>, id: String, on_message: Channel<Vec<u8>>) -> Result<(), String> {
+pub fn midi_listen(state: State<MidiState>, id: String, on_message: Channel<Vec<Vec<u8>>>) -> Result<(), String> {
     let (midi, ports) = input_ports()?;
     let (_, _, port) = ports.iter().find(|(port_id, ..)| *port_id == id).ok_or("midi input gone")?;
+    let pending: Arc<(Mutex<Vec<Vec<u8>>>, Condvar)> = Arc::default();
+    let incoming = pending.clone();
     let connection = midi
-        .connect(port, "cassett-in", move |_, bytes, _| { let _ = on_message.send(bytes.to_vec()); }, ())
+        .connect(port, "cassett-in", move |_, bytes, _| {
+            let (queue, ready) = &*incoming;
+            if let Ok(mut queue) = queue.lock() { queue.push(bytes.to_vec()); }
+            ready.notify_one();
+        }, ())
         .map_err(|e| e.to_string())?;
-    state.inputs.lock().map_err(|e| e.to_string())?.insert(id, connection);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = stop.clone();
+    std::thread::Builder::new().name("cassett-midi-in".into()).spawn(move || {
+        let (queue, ready) = &*pending;
+        while !stopped.load(SeqCst) {
+            let Ok(guard) = queue.lock() else { return };
+            // Sleeps until a message comes (or a moment passes, to notice a stop).
+            let Ok((mut guard, _)) = ready.wait_timeout_while(guard, std::time::Duration::from_millis(200), |q| q.is_empty()) else { return };
+            if guard.is_empty() { continue; }
+            drop(guard);
+            // A short gather so a burst goes as one batch.
+            std::thread::sleep(BATCH_EVERY);
+            let Ok(mut guard) = queue.lock() else { return };
+            let batch = std::mem::take(&mut *guard);
+            drop(guard);
+            if on_message.send(batch).is_err() { return; }
+        }
+    }).map_err(|e| e.to_string())?;
+    if let Some((_, old)) = state.inputs.lock().map_err(|e| e.to_string())?.insert(id, (connection, stop)) { old.store(true, SeqCst); }
     Ok(())
 }
 
 #[tauri::command]
 pub fn midi_stop(state: State<MidiState>, id: String) -> Result<(), String> {
-    state.inputs.lock().map_err(|e| e.to_string())?.remove(&id);
+    if let Some((_, stop)) = state.inputs.lock().map_err(|e| e.to_string())?.remove(&id) { stop.store(true, SeqCst); }
     Ok(())
 }
 
