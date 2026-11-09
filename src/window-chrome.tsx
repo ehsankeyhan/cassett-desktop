@@ -101,7 +101,41 @@ function MenuButton() {
   );
 }
 
+/**
+ * The window moves by its top, as a system title bar would let it: the empty parts of the
+ * sidebar's top row (window buttons and logo), of the page header and of the DJ console's top bar
+ * are drag areas. Only a press on the area itself drags; its buttons and links still click.
+ */
+const DRAG_AREAS = ['.navigation__header', '[class*="h-[64px]"].absolute', '.dj__top'];
+
+function useDragAreas() {
+  useEffect(() => {
+    let queued = false;
+    const mark = () => {
+      queued = false;
+      for (const el of document.querySelectorAll<HTMLElement>(DRAG_AREAS.join(','))) {
+        if (!el.hasAttribute('data-tauri-drag-region')) el.setAttribute('data-tauri-drag-region', '');
+      }
+      // The sidebar's top padding (where the window buttons sit) is the sidebar itself: a strip
+      // of its own over it takes the drag there.
+      const sidebar = document.querySelector<HTMLElement>('.navigation-rail .navigation');
+      if (sidebar && !sidebar.querySelector(':scope > .window-chrome__grip')) {
+        const grip = document.createElement('div');
+        grip.className = 'window-chrome__grip';
+        grip.setAttribute('data-tauri-drag-region', '');
+        grip.setAttribute('aria-hidden', 'true');
+        sidebar.appendChild(grip);
+      }
+    };
+    mark();
+    const watch = new MutationObserver(() => { if (!queued) { queued = true; requestAnimationFrame(mark); } });
+    watch.observe(document.body, { childList: true, subtree: true });
+    return () => watch.disconnect();
+  }, []);
+}
+
 export default function WindowChrome() {
+  useDragAreas();
   // Straight into <body>, above every wrapper the app's providers draw (some make their own layer).
   return createPortal(
     <>

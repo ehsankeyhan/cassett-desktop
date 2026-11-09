@@ -40,3 +40,9 @@ html[dir="rtl"][data-chrome="mac"] .app-container { height: calc(100vh - 48px); 
 .window-chrome__menu { width: 32px; height: 28px; margin-right: 6px; border-radius: 6px; display: grid; place-items: center; color: rgba(255, 255, 255, .8); background: transparent; }
 .window-chrome__menu:hover { background: rgba(255, 255, 255, .1); color: #fff; }
 .window-chrome__menu svg { width: 16px; height: 16px; fill: currentColor; }
+
+/* The sidebar's top row, over its padding: drags the window (see useDragAreas). */
+.window-chrome__grip { position: absolute; top: 0; left: 0; right: 0; height: 40px; z-index: 1; }
+html[data-chrome="windows"] .window-chrome__grip { display: none; }
+/* macOS, DJ console: the band above it (where the window buttons sit) is all drag area. */
+html[data-chrome="mac"] body:has(.dj) .window-chrome { height: var(--chrome-line); }
