@@ -58,8 +58,7 @@ pub fn analysis_queue(app: AppHandle, items: Vec<Item>) -> Result<(), String> {
 
 /// One song at a time, at low priority, so playing and mixing stay smooth.
 fn work(app: AppHandle) {
-    #[cfg(target_os = "macos")]
-    unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0); }
+    crate::background::lower_this_thread();
     loop {
         let next = {
             let Ok(mut q) = queue().lock() else { return };

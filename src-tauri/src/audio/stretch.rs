@@ -1,12 +1,14 @@
-//! Rubber Band (R3 engine) for key lock. GPL or commercial licence: see the README before
+//! Rubber Band (R2 engine) for key lock. GPL or commercial licence: see the README before
 //! giving a build to anyone.
 
 use rubberband_sys::*;
 use std::os::raw::c_int;
 
+/// The R2 ("faster") engine: about a third of R3's work per block and far smaller bursts, which is
+/// what keeps two key-locked decks clean on ordinary laptops. R3 measured up to 11 ms in a single
+/// 5.3 ms callback on an M1; R2 stays inside it.
 const OPTIONS: c_int = 0x0000_0001 // realtime
-    | 0x0400_0000 // pitch: high consistency, so a moving tempo stays smooth
-    | 0x2000_0000; // R3 "finer" engine
+    | 0x0400_0000; // pitch: high consistency, so a moving tempo stays smooth
 const CHUNK: usize = 1024;
 
 pub struct Stretcher {

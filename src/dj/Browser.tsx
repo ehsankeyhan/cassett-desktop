@@ -1,6 +1,6 @@
 import { listen } from '@tauri-apps/api/event';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { clock, useDeck, useMaster } from '@/components/dj/controls';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { clock } from '@/components/dj/controls';
 import CircleProgress from '@/components/ui/CircleProgress';
 import { useFavorite } from '@/lib/actions/favorites';
 import { useAuth } from '@/lib/context/authContext';
@@ -142,8 +142,13 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
   useEffect(() => { try { localStorage.setItem(VIEW_KEY, JSON.stringify(view)); } catch { /* Private storage: this session only. */ } }, [view]);
   const sortBy = (by: SortKey) => setView(v => ({ ...v, sort: v.sort?.by !== by ? { by, up: true } : v.sort.up ? { by, up: false } : null }));
   const flip = (name: keyof Filters) => setView(v => ({ ...v, filters: { ...v.filters, [name]: !v.filters[name] } }));
-  useDeck(engine.decks[0]); useDeck(engine.decks[1]); useMaster(engine);
-  const masterKey = engine.liveDeck()?.displayKey() ?? null;
+  // Only the key of the deck on air matters here. Following whole deck and mixer state re-drew every
+  // row on each fader move and tick (fifty times a second in a mix); this re-draws when the key does.
+  const subscribeKey = useCallback((changed: () => void) => {
+    const off = [engine.decks[0].subscribe(changed), engine.decks[1].subscribe(changed), engine.subscribe(changed)];
+    return () => off.forEach(stop => stop());
+  }, [engine]);
+  const masterKey = useSyncExternalStore(subscribeKey, () => engine.liveDeck()?.displayKey() ?? null, () => null);
   const relationOf = (track: DjTrack) => harmony(masterKey, trackKey(track.features)?.label);
   const scan = useScan(source.kind === 'folder' ? source.folder.id : null);
 

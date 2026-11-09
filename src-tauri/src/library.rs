@@ -157,7 +157,7 @@ fn scan_in_background(app: AppHandle, folder_id: i64, root: PathBuf) {
 }
 
 #[tauri::command]
-pub fn library_folders(library: State<Library>) -> Result<Vec<Folder>, String> {
+pub async fn library_folders(library: State<'_, Library>) -> Result<Vec<Folder>, String> {
     let db = library.0.lock().map_err(|e| e.to_string())?;
     let mut query = db.prepare(
         "SELECT f.id, f.path, f.name, (SELECT COUNT(*) FROM local_tracks t WHERE t.folder_id = f.id) FROM folders f WHERE f.path != ?1 ORDER BY f.name COLLATE NOCASE"
@@ -178,7 +178,7 @@ pub struct Dropped { folders: Vec<String>, tracks: Vec<LocalTrack> }
 /// What came in from Finder: the folders as they are, and every audio file as a song row, read
 /// from its tags. Files already in a folder of the library keep the row they have.
 #[tauri::command]
-pub fn library_drop(library: State<Library>, paths: Vec<String>) -> Result<Dropped, String> {
+pub async fn library_drop(library: State<'_, Library>, paths: Vec<String>) -> Result<Dropped, String> {
     let mut folders = Vec::new();
     let mut files = Vec::new();
     for p in paths {
@@ -213,7 +213,7 @@ pub fn library_drop(library: State<Library>, paths: Vec<String>) -> Result<Dropp
 
 /// Adds a folder the listener picked and reads it in the background.
 #[tauri::command]
-pub fn library_add_folder(app: AppHandle, library: State<Library>, path: String) -> Result<i64, String> {
+pub async fn library_add_folder(app: AppHandle, library: State<'_, Library>, path: String) -> Result<i64, String> {
     let root = PathBuf::from(&path);
     if !root.is_dir() { return Err("not a folder".into()); }
     let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
@@ -227,7 +227,7 @@ pub fn library_add_folder(app: AppHandle, library: State<Library>, path: String)
 }
 
 #[tauri::command]
-pub fn library_rescan(app: AppHandle, library: State<Library>, folder_id: i64) -> Result<(), String> {
+pub async fn library_rescan(app: AppHandle, library: State<'_, Library>, folder_id: i64) -> Result<(), String> {
     let path: String = library.0.lock().map_err(|e| e.to_string())?
         .query_row("SELECT path FROM folders WHERE id = ?1", [folder_id], |r| r.get(0)).map_err(|e| e.to_string())?;
     scan_in_background(app, folder_id, PathBuf::from(path));
@@ -236,7 +236,7 @@ pub fn library_rescan(app: AppHandle, library: State<Library>, folder_id: i64) -
 
 /// Forgets a folder and its songs. The files on disk are not touched.
 #[tauri::command]
-pub fn library_remove_folder(library: State<Library>, folder_id: i64) -> Result<(), String> {
+pub async fn library_remove_folder(library: State<'_, Library>, folder_id: i64) -> Result<(), String> {
     let db = library.0.lock().map_err(|e| e.to_string())?;
     db.execute("DELETE FROM local_tracks WHERE folder_id = ?1", [folder_id]).map_err(|e| e.to_string())?;
     db.execute("DELETE FROM folders WHERE id = ?1", [folder_id]).map_err(|e| e.to_string())?;
@@ -245,7 +245,7 @@ pub fn library_remove_folder(library: State<Library>, folder_id: i64) -> Result<
 
 /// A folder's songs, or with `query` the songs in every folder whose name, artist or album match.
 #[tauri::command]
-pub fn library_tracks(library: State<Library>, folder_id: Option<i64>, query: Option<String>) -> Result<Vec<LocalTrack>, String> {
+pub async fn library_tracks(library: State<'_, Library>, folder_id: Option<i64>, query: Option<String>) -> Result<Vec<LocalTrack>, String> {
     let db = library.0.lock().map_err(|e| e.to_string())?;
     let pattern = query.map(|q| format!("%{}%", q.trim().replace('%', "\\%").replace('_', "\\_")));
     let mut statement = db.prepare(
@@ -265,7 +265,7 @@ pub fn library_tracks(library: State<Library>, folder_id: Option<i64>, query: Op
 pub struct Known { stems: Vec<String>, analysed: Vec<String> }
 
 #[tauri::command]
-pub fn library_known(library: State<Library>) -> Result<Known, String> {
+pub async fn library_known(library: State<'_, Library>) -> Result<Known, String> {
     let db = library.0.lock().map_err(|e| e.to_string())?;
     let list = |sql: &str| -> Result<Vec<String>, String> {
         let mut q = db.prepare(sql).map_err(|e| e.to_string())?;
@@ -311,7 +311,7 @@ pub fn forget_all_analysis(app: &AppHandle) {
 
 /// What the analysis found for these songs, as the web's analysis route returns it.
 #[tauri::command]
-pub fn library_analysis(library: State<Library>, ids: Vec<String>) -> Result<std::collections::HashMap<String, serde_json::Value>, String> {
+pub async fn library_analysis(library: State<'_, Library>, ids: Vec<String>) -> Result<std::collections::HashMap<String, serde_json::Value>, String> {
     let db = library.0.lock().map_err(|e| e.to_string())?;
     let mut out = std::collections::HashMap::new();
     for id in ids {

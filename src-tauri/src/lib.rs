@@ -1,4 +1,5 @@
 mod analysis;
+pub mod background;
 pub mod key;
 pub mod vocals;
 mod api_proxy;
@@ -87,6 +88,7 @@ pub fn run() {
         .manage(downloads::Downloads::default())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            background::init_pool();
             tauri::Manager::manage(app, library::Library::open(app.handle())?);
             downloads::start(app.handle());
             Ok(())

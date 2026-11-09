@@ -28,7 +28,7 @@ fn stem_entries(app: &AppHandle) -> Vec<PathBuf> {
 }
 
 #[tauri::command]
-pub fn storage_usage(app: AppHandle, library: State<crate::library::Library>) -> Result<Vec<Usage>, String> {
+pub async fn storage_usage(app: AppHandle, library: State<'_, crate::library::Library>) -> Result<Vec<Usage>, String> {
     let downloads = data(&app, "downloads").map(|d| size(&d)).unwrap_or_default();
     let stems = stem_entries(&app).iter().fold((0, 0), |acc, path| {
         let (bytes, _) = size(path);
@@ -51,7 +51,7 @@ pub fn storage_usage(app: AppHandle, library: State<crate::library::Library>) ->
 
 /// Clears one kind. Downloads and stems come back only by doing them again; models download on use.
 #[tauri::command]
-pub fn storage_clear(app: AppHandle, kind: String) -> Result<(), String> {
+pub async fn storage_clear(app: AppHandle, kind: String) -> Result<(), String> {
     match kind.as_str() {
         "downloads" => crate::downloads::remove_everything(&app),
         "stems" => {

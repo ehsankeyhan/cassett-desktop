@@ -95,7 +95,7 @@ pub fn audio_send(state: State<AudioState>, message: Message) -> Result<(), Stri
 }
 
 #[tauri::command]
-pub fn sampler_load(state: State<AudioState>, id: u32, rate: u32, samples: Vec<f32>) -> Result<(), String> {
+pub async fn sampler_load(state: State<'_, AudioState>, id: u32, rate: u32, samples: Vec<f32>) -> Result<(), String> {
     state.engine.lock().map_err(|e| e.to_string())?.send(Command::SampleLoad(id, Arc::new(decode::Track { samples, rate })))
 }
 #[tauri::command]
@@ -112,13 +112,13 @@ pub fn sampler_volume(state: State<AudioState>, value: f32) -> Result<(), String
 }
 
 #[tauri::command]
-pub fn audio_list_outputs() -> Result<Vec<OutputDevice>, String> {
+pub async fn audio_list_outputs() -> Result<Vec<OutputDevice>, String> {
     audio::list_outputs()
 }
 
 /// Empty means the system default, for each of the two.
 #[tauri::command]
-pub fn audio_set_devices(state: State<AudioState>, master: String, headset: String) -> Result<(), String> {
+pub async fn audio_set_devices(state: State<'_, AudioState>, master: String, headset: String) -> Result<(), String> {
     let as_option = |id: &str| (!id.is_empty()).then(|| id.to_owned());
     state.engine.lock().map_err(|e| e.to_string())?.set_devices(as_option(&master).as_deref(), &as_option(&headset))
 }
@@ -199,10 +199,13 @@ pub async fn deck_load(app: tauri::AppHandle, state: State<'_, AudioState>, deck
     let kept = crate::stems::keep_source(&app, deck, &bytes);
     if let Ok(mut sources) = state.sources.lock() { sources[deck] = kept; }
     let (track, peaks) = tauri::async_runtime::spawn_blocking(move || {
-        decode::decode(bytes).map(|track| { let peaks = decode::compute_peaks(&track); (track, peaks) })
+        decode::decode(bytes).map(|track| {
+            let peaks = decode::compute_peaks(&track);
+            ((track.seconds(), decode::Pcm::from_track(&track)), peaks)
+        })
     }).await.map_err(|e| e.to_string())??;
+    let (duration, track) = track;
     if !current(&state) { return Ok(None); }
-    let duration = track.seconds();
     state.engine.lock().map_err(|e| e.to_string())?.pending[deck] = Some(Arc::new(track));
     Ok(Some(Loaded { duration, peaks }))
 }

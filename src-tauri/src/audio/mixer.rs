@@ -2,7 +2,7 @@
 //! voice → trim → EQ → low/high-pass → (FX tap) → dry + wet → pre → cue send + channel → fader → master.
 //! No I/O and no allocation in `render`, so the whole thing can be tested without a sound card.
 
-use super::decode::Track;
+use super::decode::{Pcm, Track};
 use super::dsp::{Biquad, Kind, Limiter, Smooth};
 use super::fx::Fx;
 use super::voice::{Voice, BLOCK, STEMS};
@@ -20,9 +20,9 @@ pub struct MixValues {
 }
 
 pub enum Command {
-    Attach(usize, Arc<Track>, u64),
+    Attach(usize, Arc<Pcm>, u64),
     /// The song at the stems' rate, and its stems.
-    Stems(usize, Arc<Track>, Box<[Arc<Track>; STEMS]>),
+    Stems(usize, Arc<Pcm>, Box<[Arc<Pcm>; STEMS]>),
     StemGains(usize, [f32; STEMS]),
     Unload(usize),
     Play(usize, u64),
@@ -56,8 +56,9 @@ pub enum Command {
 
 /// What must not be freed on the audio thread travels back on this.
 pub enum Trash {
-    Track(Arc<Track>),
-    Stems([Arc<Track>; STEMS]),
+    Track(Arc<Pcm>),
+    Stems([Arc<Pcm>; STEMS]),
+    Sound(Arc<Track>),
     Fx(Box<Fx>),
 }
 
@@ -132,6 +133,8 @@ const SAMPLE_VOICES: usize = 16;
 struct Hit { sound: usize, wait: u64, pos: f64, period: u64, elapsed: u64 }
 
 pub struct Mixer {
+    /// Audio rendered ahead of the device: positions are reported this far back, as heard.
+    pub lead_seconds: f64,
     sounds: Vec<Option<(u32, Arc<Track>)>>,
     hits: [Option<Hit>; SAMPLE_VOICES],
     sample_gain: Smooth,
@@ -151,6 +154,7 @@ pub struct Mixer {
 impl Mixer {
     pub fn new(rate: u32, commands: rtrb::Consumer<Command>, trash: rtrb::Producer<Trash>, meters: Arc<Meters>) -> Self {
         Self {
+            lead_seconds: 0.0,
             sounds: vec![None; SAMPLE_SOUNDS], hits: [None; SAMPLE_VOICES], sample_gain: Smooth::new(0.64, 0.01, rate),
             decks: [Channel::new(rate), Channel::new(rate)], rate,
             master: Smooth::new(0.81, 0.01, rate), limiter_on: true, limiter: Limiter::new(rate),
@@ -175,7 +179,7 @@ impl Mixer {
         }
     }
 
-    fn retire(&mut self, (track, stems): (Option<Arc<Track>>, Option<[Arc<Track>; STEMS]>)) {
+    fn retire(&mut self, (track, stems): (Option<Arc<Pcm>>, Option<[Arc<Pcm>; STEMS]>)) {
         if let Some(track) = track { self.throw(Trash::Track(track)); }
         if let Some(stems) = stems { self.throw(Trash::Stems(stems)); }
     }
@@ -236,7 +240,7 @@ impl Mixer {
                     let slot = self.sounds.iter().position(|s| s.as_ref().is_some_and(|(i, _)| *i == id))
                         .or_else(|| self.sounds.iter().position(Option::is_none));
                     if let Some(slot) = slot {
-                        if let Some((_, old)) = self.sounds[slot].replace((id, sound)) { self.throw(Trash::Track(old)); }
+                        if let Some((_, old)) = self.sounds[slot].replace((id, sound)) { self.throw(Trash::Sound(old)); }
                     }
                 }
                 Command::SamplePlay(id, delay, period) => {
@@ -349,7 +353,7 @@ impl Mixer {
         }
         for (d, deck) in self.decks.iter().enumerate() {
             let meter = &self.meters.decks[d];
-            meter.position.store(deck.voice.position_seconds().to_bits(), Relaxed);
+            meter.position.store(deck.voice.heard_seconds(self.lead_seconds).to_bits(), Relaxed);
             meter.seq.store(deck.voice.seq, Relaxed);
             meter.ended_seq.store(deck.voice.ended_seq, Relaxed);
             meter.playing.store(deck.voice.playing, Relaxed);
@@ -367,13 +371,13 @@ mod tests {
 
     const RATE: u32 = 48_000;
 
-    fn sine(hz: f64, rate: u32, seconds: f64) -> Arc<Track> {
+    fn sine(hz: f64, rate: u32, seconds: f64) -> Arc<Pcm> {
         let mut samples = Vec::new();
         for i in 0..(seconds * rate as f64) as usize {
             let v = (i as f64 / rate as f64 * hz * std::f64::consts::TAU).sin() as f32 * 0.5;
             samples.extend([v, v]);
         }
-        Arc::new(Track { samples, rate })
+        Arc::new(Pcm::from_track(&Track { samples, rate }))
     }
 
     fn rig() -> (Mixer, rtrb::Producer<Command>, Arc<Meters>, rtrb::Consumer<Trash>) {
@@ -407,7 +411,7 @@ mod tests {
         (signal.iter().map(|v| v * v).sum::<f32>() / signal.len().max(1) as f32).sqrt()
     }
 
-    fn start(tx: &mut rtrb::Producer<Command>, d: usize, track: Arc<Track>, rate: f64, lock: bool) {
+    fn start(tx: &mut rtrb::Producer<Command>, d: usize, track: Arc<Pcm>, rate: f64, lock: bool) {
         tx.push(Command::Attach(d, track, 1)).ok();
         tx.push(Command::Rate(d, rate, lock)).ok();
         tx.push(Command::Play(d, 2)).ok();
@@ -497,7 +501,7 @@ mod tests {
         let (mut mixer, mut tx, _m, _t) = rig();
         start(&mut tx, 0, sine(440.0, RATE, 10.0), 1.0, false);
         run(&mut mixer, 0.5);
-        let silent = Arc::new(Track { samples: vec![0.0; RATE as usize * 20], rate: RATE });
+        let silent = Arc::new(Pcm { samples: vec![0; RATE as usize * 20], rate: RATE });
         let stems = Box::new([sine(300.0, RATE, 10.0), sine(1000.0, RATE, 10.0), silent.clone(), silent]);
         tx.push(Command::Stems(0, sine(440.0, RATE, 10.0), stems)).ok();
         tx.push(Command::StemGains(0, [0.0, 1.0, 1.0, 1.0])).ok();
@@ -601,4 +605,29 @@ mod tests {
         let share = began.elapsed().as_secs_f64() / blocks as f64 / budget.as_secs_f64();
         println!("average {:.1}% of realtime; worst {worst:?} of {budget:?}; {late}/{blocks} late", share * 100.0);
     }
+
+    /// Cost of one 256-frame callback with both decks on key lock at +3% (5.3 ms of budget).
+    #[test]
+    #[ignore]
+    fn bench_callback_cost() {
+        let (mut mixer, mut tx, _meters, _t) = rig();
+        let song = std::env::var("BENCH_SONG").ok().and_then(|p| std::fs::read(p).ok()).and_then(|b| crate::audio::decode::decode(b).ok()).map(|t| Arc::new(Pcm::from_track(&t)))
+            .unwrap_or_else(|| sine(440.0, 44_100, 60.0));
+        for (lock, label) in [(false, "plain"), (true, "key lock")] {
+            start(&mut tx, 0, song.clone(), 1.03, lock);
+            start(&mut tx, 1, song.clone(), 0.97, lock);
+            let (mut master, mut cue) = (vec![0f32; 512], vec![0f32; 512]);
+            let mut times = Vec::new();
+            for _ in 0..20000 {
+                let t = std::time::Instant::now();
+                mixer.render(&mut master, &mut cue);
+                times.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            times.sort_by(|a, b| a.total_cmp(b));
+            let mean = times.iter().sum::<f64>() / times.len() as f64;
+            let over = times.iter().filter(|t| **t > 5.333).count();
+            eprintln!("{label:9} mean {mean:.3} ms  p99 {:.3} ms  p99.9 {:.3} ms  max {:.3} ms  over budget {over} of {}", times[times.len() * 99 / 100], times[times.len() * 999 / 1000], times[times.len() - 1], times.len());
+        }
+    }
+
 }

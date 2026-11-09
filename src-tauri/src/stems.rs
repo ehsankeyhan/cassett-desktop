@@ -80,7 +80,9 @@ fn session(app: &AppHandle, model: &Path) -> Result<&'static Mutex<Session>, Str
     if let Some(found) = SESSION.get() { return Ok(found); }
     let _only_one = BUILDING.lock().map_err(|e| e.to_string())?;
     if let Some(found) = SESSION.get() { return Ok(found); }
-    let builder = Session::builder(runtime(app)?).map_err(|e| e.to_string())?;
+    // All cores but two, so playback and the window keep theirs while a song separates.
+    let builder = Session::builder(runtime(app)?).map_err(|e| e.to_string())?
+        .with_intra_threads(crate::background::worker_threads()).map_err(|e| e.to_string())?;
     // Intel Macs: CoreML's GPU path cannot take this model's tensors, so the processor does it.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     let builder = {
@@ -224,16 +226,7 @@ fn write_wav(path: &Path, channels: &[Vec<f32>; 2]) -> std::io::Result<()> {
 }
 
 /// Lower priority than playback and the window: separation fills the gaps they leave.
-fn step_aside() {
-    #[cfg(target_os = "macos")]
-    unsafe {
-        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        // Elsewhere the thread keeps its priority; the work is still chunked and yields between chunks.
-    }
-}
+fn step_aside() { crate::background::lower_this_thread(); }
 
 /// Builds the session while the DJ looks at the console, so the first Separate does not wait
 /// the minute or so CoreML takes to load the model. Only when the model is already here.
@@ -329,14 +322,15 @@ fn attach(engine: &Arc<Mutex<crate::audio::Engine>>, deck: usize, dir: &Path) ->
     for stem in &stems {
         for (total, value) in sum.iter_mut().zip(&stem.samples) { *total += value; }
     }
-    let mix = Arc::new(decode::Track { samples: sum, rate });
-    let stems: [Arc<decode::Track>; 4] = stems.try_into().map_err(|_| "four stems expected")?;
+    let mix = Arc::new(decode::Pcm::from_track(&decode::Track { samples: sum, rate }));
+    let stems: Vec<Arc<decode::Pcm>> = stems.iter().map(|s| Arc::new(decode::Pcm::from_track(s))).collect();
+    let stems: [Arc<decode::Pcm>; 4] = stems.try_into().map_err(|_| "four stems expected")?;
     engine.lock().map_err(|e| e.to_string())?.send(Command::Stems(deck, mix, Box::new(stems)))
 }
 
 /// Copies the chosen parts of a separated song into `dest`, named after the song, as WAV.
 #[tauri::command]
-pub fn stems_export(app: AppHandle, track: String, parts: Vec<String>, dest: String, title: String) -> Result<Vec<String>, String> {
+pub async fn stems_export(app: AppHandle, track: String, parts: Vec<String>, dest: String, title: String) -> Result<Vec<String>, String> {
     let dir = crate::library::stems_dir(&app, &track).ok_or("these stems are no longer saved")?;
     let clean: String = title.chars().map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { ' ' } else { c }).collect();
     let clean = clean.trim();

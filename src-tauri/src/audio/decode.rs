@@ -9,6 +9,26 @@ use symphonia::core::{
     meta::MetadataOptions,
 };
 
+/// A song as the decks hold it: 16-bit, half the memory of the decoded floats. Two decks with
+/// stems stay well under a gigabyte, so the system has no reason to page them out mid-set.
+pub struct Pcm {
+    /// Interleaved stereo.
+    pub samples: Vec<i16>,
+    pub rate: u32,
+}
+
+impl Pcm {
+    pub const SCALE: f32 = 1.0 / 32768.0;
+
+    pub fn from_track(track: &Track) -> Self {
+        // TPDF dither: the rounding error becomes a constant, inaudible hiss instead of distortion.
+        let mut seed = 0x9E37_79B9u32;
+        let mut noise = || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; (seed as f32 / u32::MAX as f32) - 0.5 };
+        let samples = track.samples.iter().map(|v| (v * 32767.0 + noise() + noise()).round().clamp(-32768.0, 32767.0) as i16).collect();
+        Self { samples, rate: track.rate }
+    }
+}
+
 pub struct Track {
     /// Interleaved stereo.
     pub samples: Vec<f32>,

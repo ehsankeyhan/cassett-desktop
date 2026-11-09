@@ -336,7 +336,7 @@ pub fn remove_everything(app: &AppHandle) -> Result<(), String> {
 
 /// A copy in the system's Downloads folder, under the song's name.
 #[tauri::command]
-pub fn downloads_export(app: AppHandle, state: State<Downloads>, id: String) -> Result<String, String> {
+pub async fn downloads_export(app: AppHandle, state: State<'_, Downloads>, id: String) -> Result<String, String> {
     let inner = state.inner.lock().map_err(|e| e.to_string())?;
     let item = inner.items.iter().find(|i| i.id == id && i.status == Status::Completed).ok_or("not downloaded")?;
     let source = audio_path(&folder(&app)?, &id);

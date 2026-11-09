@@ -12,7 +12,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use decode::Track;
 use mixer::{Command, Meters, Mixer, Trash};
 use serde::Serialize;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 #[derive(Serialize, Clone, Debug)]
@@ -64,6 +64,9 @@ struct Timing {
     master_callbacks: AtomicU64,
     stream_errors: AtomicU64,
     headset_underruns: AtomicU64,
+    /// Callbacks that found the render thread behind, and blocks it has rendered.
+    master_underruns: AtomicU64,
+    rendered_blocks: AtomicU64,
 }
 
 #[derive(Serialize, Debug)]
@@ -79,6 +82,8 @@ pub struct Status {
     pub master_callbacks: u64,
     pub stream_errors: u64,
     pub headset_underruns: u64,
+    pub master_underruns: u64,
+    pub rendered_blocks: u64,
     pub key_lock_latency_ms: f64,
 }
 
@@ -141,6 +146,55 @@ fn reported_us(info: &cpal::OutputCallbackInfo) -> u64 {
     stamp.playback.duration_since(stamp.callback).as_micros() as u64
 }
 
+/// Frames the render thread works in, and how far ahead of the device it keeps the ring: enough to
+/// ride out a key-lock burst several times longer than one callback.
+const RENDER_BLOCK: usize = 256;
+const RENDER_AHEAD: usize = RENDER_BLOCK * 3;
+
+/// The mixer runs here, on its own real-time thread, rendering ahead into a ring the device reads.
+/// The device callback then only copies, so no burst of work (Rubber Band, a stem load) can make it
+/// late. Stereo master and stereo cue go in as four floats per frame.
+struct RenderThread { stop: Arc<AtomicBool>, thread: std::thread::JoinHandle<()> }
+
+impl RenderThread {
+    fn start(mixer: Arc<Mutex<Mixer>>, mut ring: rtrb::Producer<f32>, rate: u32, timing: Arc<Timing>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let quit = stop.clone();
+        let thread = std::thread::Builder::new().name("cassett-audio-render".into()).spawn(move || {
+            // Real-time scheduling (MMCSS "Pro Audio" on Windows, a time constraint on macOS).
+            let _priority = audio_thread_priority::promote_current_thread_to_real_time(RENDER_BLOCK as u32, rate).ok();
+            let (mut master, mut cue) = (vec![0f32; RENDER_BLOCK * 2], vec![0f32; RENDER_BLOCK * 2]);
+            let capacity = ring.buffer().capacity() / 4;
+            while !quit.load(Relaxed) {
+                // At least two of the device's own callbacks ahead: some Windows drivers ask for 1024.
+                let ahead = RENDER_AHEAD.max(timing.master_callback_frames.load(Relaxed) as usize * 2).min(capacity - RENDER_BLOCK);
+                while capacity - ring.slots() / 4 < ahead && ring.slots() >= RENDER_BLOCK * 4 {
+                    match mixer.try_lock() {
+                        Ok(mut mixer) => {
+                            mixer.lead_seconds = ahead as f64 / rate as f64;
+                            mixer.render(&mut master, &mut cue);
+                        }
+                        Err(_) => { master.fill(0.0); cue.fill(0.0); }
+                    }
+                    let Ok(chunk) = ring.write_chunk_uninit(RENDER_BLOCK * 4) else { break };
+                    let frames = master.chunks_exact(2).zip(cue.chunks_exact(2)).flat_map(|(m, c)| [m[0], m[1], c[0], c[1]]);
+                    chunk.fill_from_iter(frames);
+                    timing.rendered_blocks.fetch_add(1, Relaxed);
+                }
+                // The device wakes this as it reads; the timeout is only a safety net.
+                std::thread::park_timeout(std::time::Duration::from_millis(2));
+            }
+        }).expect("audio render thread");
+        Self { stop, thread }
+    }
+
+    fn end(self) {
+        self.stop.store(true, Relaxed);
+        self.thread.thread().unpark();
+        let _ = self.thread.join();
+    }
+}
+
 pub struct Engine {
     mixer: Arc<Mutex<Mixer>>,
     commands: rtrb::Producer<Command>,
@@ -148,12 +202,13 @@ pub struct Engine {
     meters: Arc<Meters>,
     timing: Arc<Timing>,
     master: Option<cpal::Stream>,
+    render: Option<RenderThread>,
     headset: Option<cpal::Stream>,
     headset_rate: Option<u32>,
     buffer: u32,
     rate: u32,
     /// Tracks decoded and waiting for the deck to take them.
-    pub pending: [Option<Arc<Track>>; 2],
+    pub pending: [Option<Arc<decode::Pcm>>; 2],
 }
 
 impl Engine {
@@ -165,13 +220,14 @@ impl Engine {
             mixer: Arc::new(Mutex::new(Mixer::new(48_000, command_rx, trash_tx, meters.clone()))),
             commands, trash, meters,
             timing: Arc::default(),
-            master: None, headset: None, headset_rate: None, buffer, rate: 48_000, pending: [None, None],
+            master: None, render: None, headset: None, headset_rate: None, buffer, rate: 48_000, pending: [None, None],
         }
     }
 
     /// Opens both outputs; `None` is the system default, for the headset as for the master.
     pub fn set_devices(&mut self, master: Option<&str>, headset: &Option<String>) -> Result<(), String> {
         self.master = None;
+        if let Some(render) = self.render.take() { render.end(); }
         self.headset = None;
         self.headset_rate = None;
         self.timing = Arc::default();
@@ -180,7 +236,11 @@ impl Engine {
         let device = find_device(master)?;
         let config = open_config(&device, self.buffer)?;
         let (master_rate, master_channels) = (config.sample_rate, config.channels as usize);
-        self.mixer.lock().map_err(|e| e.to_string())?.set_device_rate(master_rate);
+        {
+            let mut mixer = self.mixer.lock().map_err(|e| e.to_string())?;
+            mixer.set_device_rate(master_rate);
+            mixer.lead_seconds = RENDER_AHEAD as f64 / master_rate as f64;
+        }
         self.rate = master_rate;
 
         let mut cue_tx;
@@ -217,9 +277,10 @@ impl Engine {
             self.headset_rate = Some(rate);
         }
 
-        let mixer = self.mixer.clone();
+        let (ring_tx, mut ring) = rtrb::RingBuffer::<f32>::new(8192 * 4);
+        let render = RenderThread::start(self.mixer.clone(), ring_tx, master_rate, timing.clone());
+        let waker = render.thread.thread().clone();
         let errors = timing.clone();
-        let (mut bus, mut cue_bus) = (vec![0.0f32; 1 << 16], vec![0.0f32; if cue_tx.is_some() { 1 << 16 } else { 0 }]);
         let stream = device
             .build_output_stream(
                 config,
@@ -227,20 +288,21 @@ impl Engine {
                     timing.master_reported_us.store(reported_us(info), Relaxed);
                     timing.master_callback_frames.store((data.len() / master_channels) as u32, Relaxed);
                     timing.master_callbacks.fetch_add(1, Relaxed);
-                    let frames = (data.len() / master_channels).min(bus.len() / 2);
-                    data.fill(0.0);
-                    // Only contended while the devices are being swapped.
-                    let Ok(mut mixer) = mixer.try_lock() else { return };
-                    let cue_len = if cue_bus.is_empty() { 0 } else { frames * 2 };
-                    mixer.render(&mut bus[..frames * 2], &mut cue_bus[..cue_len]);
-                    for (out, input) in data.chunks_exact_mut(master_channels).zip(bus.chunks_exact(2)) {
-                        write_stereo(out, input[0], input[1]);
-                    }
-                    if let Some(tx) = &mut cue_tx {
-                        for sample in &cue_bus[..cue_len] {
-                            if tx.push(*sample).is_err() { break; }
+                    let frames = data.len() / master_channels;
+                    let ready = (ring.slots() / 4).min(frames);
+                    if ready < frames { timing.master_underruns.fetch_add(1, Relaxed); }
+                    if let Ok(chunk) = ring.read_chunk(ready * 4) {
+                        let (a, b) = chunk.as_slices();
+                        let mut samples = a.iter().chain(b.iter()).copied();
+                        for out in data.chunks_exact_mut(master_channels).take(ready) {
+                            let (l, r, cl, cr) = (samples.next().unwrap_or(0.0), samples.next().unwrap_or(0.0), samples.next().unwrap_or(0.0), samples.next().unwrap_or(0.0));
+                            write_stereo(out, l, r);
+                            if let Some(tx) = &mut cue_tx { let _ = tx.push(cl); let _ = tx.push(cr); }
                         }
+                        chunk.commit_all();
                     }
+                    for out in data.chunks_exact_mut(master_channels).skip(ready) { out.fill(0.0); }
+                    waker.unpark();
                 },
                 move |_| { errors.stream_errors.fetch_add(1, Relaxed); },
                 None,
@@ -248,6 +310,7 @@ impl Engine {
             .map_err(|e| e.to_string())?;
         stream.play().map_err(|e| e.to_string())?;
         self.master = Some(stream);
+        self.render = Some(render);
         Ok(())
     }
 
@@ -275,6 +338,8 @@ impl Engine {
             master_callbacks: t.master_callbacks.load(Relaxed),
             stream_errors: t.stream_errors.load(Relaxed),
             headset_underruns: t.headset_underruns.load(Relaxed),
+            master_underruns: t.master_underruns.load(Relaxed),
+            rendered_blocks: t.rendered_blocks.load(Relaxed),
             key_lock_latency_ms: stretch as f64 * 1000.0 / rate as f64,
         }
     }

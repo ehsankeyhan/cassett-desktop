@@ -1,7 +1,7 @@
 //! One deck's playback, the same behaviour as `scripts/dj-deck-worklet.src.js`: motor run-down and
 //! run-up, the platter under the hand, loops, reverse; Rubber Band for key lock and the Pitcher.
 
-use super::decode::Track;
+use super::decode::Pcm;
 use super::stretch::Stretcher;
 use std::sync::Arc;
 
@@ -55,8 +55,8 @@ fn band_limited(samples: &Source, pos: f64, step: f64) -> [f32; 2] {
 }
 
 struct Source<'a> {
-    full: &'a [f32],
-    stems: Option<&'a [Arc<Track>; STEMS]>,
+    full: &'a [i16],
+    stems: Option<&'a [Arc<Pcm>; STEMS]>,
     gains: [f32; STEMS],
 }
 
@@ -65,14 +65,14 @@ impl Source<'_> {
     fn at(&self, frame: usize, channel: usize) -> f32 {
         let index = frame * 2 + channel;
         match self.stems {
-            None => self.full.get(index).copied().unwrap_or(0.0),
-            Some(stems) => stems.iter().zip(self.gains).map(|(stem, gain)| stem.samples.get(index).copied().unwrap_or(0.0) * gain).sum(),
+            None => self.full.get(index).map_or(0.0, |v| *v as f32 * Pcm::SCALE),
+            Some(stems) => stems.iter().zip(self.gains).map(|(stem, gain)| stem.samples.get(index).map_or(0.0, |v| *v as f32 * Pcm::SCALE) * gain).sum(),
         }
     }
 }
 
 pub struct Voice {
-    pub track: Option<Arc<Track>>,
+    pub track: Option<Arc<Pcm>>,
     device_rate: u32,
     pub playing: bool,
     pub pos: f64,
@@ -96,7 +96,7 @@ pub struct Voice {
     scrub: Option<f64>,
     speed: f64,
     drift: f64,
-    stems: Option<[Arc<Track>; STEMS]>,
+    stems: Option<[Arc<Pcm>; STEMS]>,
     stem_gains: [f32; STEMS],
     stem_now: [f32; STEMS],
     stretch: Stretcher,
@@ -139,20 +139,23 @@ impl Voice {
 
     fn source_rate(&self) -> f64 { self.track.as_ref().map_or(self.device_rate as f64, |t| t.rate as f64) }
     fn ratio(&self) -> f64 { self.source_rate() / self.device_rate as f64 }
-    fn frames(&self) -> f64 { self.track.as_ref().map_or(0.0, |t| t.frames() as f64) }
+    fn frames(&self) -> f64 { self.track.as_ref().map_or(0.0, |t| (t.samples.len() / 2) as f64) }
     fn target(&self) -> f64 { if !self.playing { 0.0 } else if self.reverse { -self.rate } else { self.rate } }
 
     pub fn position_seconds(&self) -> f64 { self.pos / self.source_rate() }
 
+    /// Where the listener is, `lead` seconds of rendered audio behind where the deck has got to.
+    pub fn heard_seconds(&self, lead: f64) -> f64 { (self.position_seconds() - self.speed * lead).max(0.0) }
+
     /// Returns the previous track and stems, which must not be freed on the audio thread.
-    pub fn attach(&mut self, track: Arc<Track>, seq: u64) -> (Option<Arc<Track>>, Option<[Arc<Track>; STEMS]>) {
+    pub fn attach(&mut self, track: Arc<Pcm>, seq: u64) -> (Option<Arc<Pcm>>, Option<[Arc<Pcm>; STEMS]>) {
         let old = self.track.replace(track);
         self.jump(0.0, seq);
         (old, self.stems.take())
     }
 
     /// Switches to the song's stems without a jump. `mix` is the song at the stems' rate.
-    pub fn attach_stems(&mut self, mix: Arc<Track>, stems: [Arc<Track>; STEMS]) -> (Option<Arc<Track>>, Option<[Arc<Track>; STEMS]>) {
+    pub fn attach_stems(&mut self, mix: Arc<Pcm>, stems: [Arc<Pcm>; STEMS]) -> (Option<Arc<Pcm>>, Option<[Arc<Pcm>; STEMS]>) {
         let scale = mix.rate as f64 / self.source_rate();
         self.pos *= scale;
         self.read *= scale;
@@ -163,7 +166,7 @@ impl Voice {
 
     pub fn set_stem_gains(&mut self, gains: [f32; STEMS]) { self.stem_gains = gains; }
 
-    pub fn unload(&mut self) -> (Option<Arc<Track>>, Option<[Arc<Track>; STEMS]>) {
+    pub fn unload(&mut self) -> (Option<Arc<Pcm>>, Option<[Arc<Pcm>; STEMS]>) {
         self.playing = false;
         self.scrub = None;
         (self.track.take(), self.stems.take())
@@ -397,7 +400,7 @@ mod scratch_sound {
 
     fn rms_at(freq: f64, speed: f64) -> f64 {
         let rate = 44_100.0;
-        let full: Vec<f32> = (0..120_000).flat_map(|i| { let v = (2.0 * std::f64::consts::PI * freq * i as f64 / rate).sin() as f32; [v, v] }).collect();
+        let full: Vec<i16> = (0..120_000).flat_map(|i| { let v = ((2.0 * std::f64::consts::PI * freq * i as f64 / rate).sin() * 32767.0) as i16; [v, v] }).collect();
         let source = Source { full: &full, stems: None, gains: [1.0; STEMS] };
         let step = speed * rate / 48_000.0;
         let (mut pos, mut sum, mut n) = (200.0, 0.0, 0.0);
