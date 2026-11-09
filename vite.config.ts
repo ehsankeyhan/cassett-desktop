@@ -38,6 +38,7 @@ const REPLACED: Record<string, string> = {
   'components/dj/Deck.tsx': 'downloads/Deck.tsx',
   'components/dj/Browser.tsx': 'dj/Browser.tsx',
   'components/navigation/Navigator.tsx': 'next/no-navigator.tsx',
+  'components/sections/DownloadAppsHeaderCta.tsx': 'next/no-download-apps.tsx',
 };
 const replacements = () => ({
   name: 'cassett-replacements',

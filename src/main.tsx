@@ -21,9 +21,7 @@ installDesktopNet();
 installDesktopMidi();
 startInbox();
 
-// The rail's one desktop-only row: the way into the console.
-NAV_ITEMS.push({ id: 'dj', href: '/dj', label: 'DJ', iconKey: 'made-for-you' });
-SIDEBAR_MENU_GROUPS[0].itemIds.push('dj');
+// The console's way in is the DJ Studio button in the page header, as on the web.
 NAV_ITEMS.push({ id: 'downloads', href: '/downloads', label: 'Downloads', iconKey: 'songs' });
 SIDEBAR_MENU_GROUPS[1].itemIds.push('downloads');
 
