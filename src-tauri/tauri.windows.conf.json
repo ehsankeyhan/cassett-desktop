@@ -11,10 +11,8 @@
         "sidebarImage": "installer/nsis-sidebar.bmp",
         "installMode": "currentUser",
         "languages": [
-          "English",
-          "Persian"
+          "English"
         ],
-        "displayLanguageSelector": true,
         "startMenuFolder": "Cassett"
       }
     }
