@@ -36,13 +36,13 @@ jobs:
       matrix:
         include:
           - name: Apple Silicon
-            os: macos-14
+            os: macos-latest
             target: aarch64-apple-darwin
             config: src-tauri/tauri.mac-arm64.conf.json
             bundle: app
             artifact: applesilicon.dmg
           - name: Intel Mac
-            os: macos-14
+            os: macos-latest
             target: x86_64-apple-darwin
             config: src-tauri/tauri.mac-x86_64.conf.json
             bundle: app
