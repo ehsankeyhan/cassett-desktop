@@ -60,6 +60,44 @@ export default function MenuBridge() {
     return () => { void stop.then(off => off()); };
   }, []);
 
+  // Windows has no menu bar to catch the shortcuts, so the page does, with the same ids.
+  useEffect(() => {
+    if (/Mac/.test(navigator.userAgent)) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!event.ctrlKey && !event.altKey) return;
+      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+      const ctrl = event.ctrlKey && !event.altKey, shift = event.shiftKey;
+      const id =
+        ctrl && !shift && key === ',' ? 'settings' :
+        ctrl && shift && key === 'w' ? 'log-out' :
+        ctrl && !shift && key === 'l' ? 'search' :
+        ctrl && shift && key === 'd' ? 'downloads' :
+        ctrl && !shift && key === 'd' ? 'dj' :
+        ctrl && !shift && key === 'o' ? 'add-folder' :
+        ctrl && !shift && key === '0' ? 'zoom-reset' :
+        ctrl && !shift && (key === '=' || key === '+') ? 'zoom-in' :
+        ctrl && !shift && key === '-' ? 'zoom-out' :
+        event.altKey && !event.ctrlKey && key === 'ArrowLeft' ? 'back' :
+        event.altKey && !event.ctrlKey && key === 'ArrowRight' ? 'forward' :
+        // Arrow and letter shortcuts are the player's only outside text boxes.
+        typing(event.target) ? null :
+        ctrl && shift && key === 'ArrowRight' ? 'seek-forward' :
+        ctrl && shift && key === 'ArrowLeft' ? 'seek-backward' :
+        ctrl && !shift && key === 'ArrowRight' ? 'next' :
+        ctrl && !shift && key === 'ArrowLeft' ? 'previous' :
+        ctrl && !shift && key === 's' ? 'shuffle' :
+        ctrl && !shift && key === 'r' ? 'repeat' :
+        ctrl && !shift && key === 'ArrowUp' ? 'volume-up' :
+        ctrl && shift && key === 'ArrowDown' ? 'mute' :
+        ctrl && !shift && key === 'ArrowDown' ? 'volume-down' : null;
+      if (!id) return;
+      event.preventDefault();
+      void invoke('menu_action', { id });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   // Space plays and pauses, except while typing; the DJ console keeps Space for itself.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

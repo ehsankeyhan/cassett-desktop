@@ -90,7 +90,7 @@ pub fn run() {
         .manage(downloads::Downloads::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .menu(|app| menu::build(app, "en"))
+        .menu(|app| if cfg!(target_os = "macos") { menu::build(app, "en") } else { tauri::menu::Menu::new(app) })
         .on_menu_event(|app, event| menu::on_event(app, event.id().as_ref()))
         .setup(|app| {
             background::init_pool();
@@ -164,6 +164,8 @@ pub fn run() {
             selftest_report,
             selftest_log,
             menu::menu_language,
+            menu::menu_popup,
+            menu::menu_action,
             update::update_check,
         ])
         .build(tauri::generate_context!())

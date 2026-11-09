@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
@@ -76,6 +77,20 @@ function WindowsButtons() {
   );
 }
 
+/** Windows: the whole menu (File, Edit, View, Playback, Help) from one button, as Spotify has it. */
+function MenuButton() {
+  const fa = useLocale() === 'fa';
+  return (
+    <button type="button" className="window-chrome__menu" aria-label={fa ? 'منو' : 'Menu'} title={fa ? 'منو' : 'Menu'}
+      onClick={event => {
+        const box = event.currentTarget.getBoundingClientRect();
+        void invoke('menu_popup', { x: box.left, y: box.bottom + 4 }).catch(() => undefined);
+      }}>
+      <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3" cy="8" r="1.5" /><circle cx="8" cy="8" r="1.5" /><circle cx="13" cy="8" r="1.5" /></svg>
+    </button>
+  );
+}
+
 export default function WindowChrome() {
   // Straight into <body>, above every wrapper the app's providers draw (some make their own layer).
   return createPortal(
@@ -86,6 +101,7 @@ export default function WindowChrome() {
       </div>
       {/* Top left, on the line of the macOS window buttons: Back and Forward. */}
       <div className="window-chrome__lead" data-tauri-drag-region dir="ltr">
+        {!MAC && <MenuButton />}
         <Arrows />
       </div>
     </>,

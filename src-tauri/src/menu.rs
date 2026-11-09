@@ -169,7 +169,26 @@ fn open(app: &AppHandle, url: &str) {
 #[tauri::command]
 pub fn menu_language(app: AppHandle, locale: String) -> Result<(), String> {
     crate::update::set_locale(&locale);
-    let menu = build(&app, &locale).map_err(|e| e.to_string())?;
-    app.set_menu(menu).map_err(|e| e.to_string())?;
+    *LOCALE.lock().unwrap_or_else(|e| e.into_inner()) = locale.clone();
+    // Windows has no menu bar (the window draws its own top bar): the menu opens from its … button.
+    if cfg!(target_os = "macos") {
+        let menu = build(&app, &locale).map_err(|e| e.to_string())?;
+        app.set_menu(menu).map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
+
+static LOCALE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// The whole menu as a popup under the … button of the Windows top bar, as Spotify has it.
+#[tauri::command]
+pub fn menu_popup(app: AppHandle, x: f64, y: f64) -> Result<(), String> {
+    let locale = LOCALE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let menu = build(&app, if locale.is_empty() { "en" } else { &locale }).map_err(|e| e.to_string())?;
+    let window = app.get_webview_window("main").ok_or("no window")?;
+    window.popup_menu_at(&menu, tauri::LogicalPosition::new(x, y)).map_err(|e| e.to_string())
+}
+
+/// A shortcut pressed in the page where there is no menu bar to catch it (Windows): same as the item.
+#[tauri::command]
+pub fn menu_action(app: AppHandle, id: String) { on_event(&app, &id); }
