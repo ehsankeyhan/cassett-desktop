@@ -360,3 +360,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+/// The features this computer worked out for any of `ids` (tempo, key, energy, loudness), by id.
+pub fn local_features(app: &AppHandle, ids: &[String]) -> std::collections::HashMap<String, serde_json::Value> {
+    let mut out = std::collections::HashMap::new();
+    let library = app.state::<Library>();
+    let Ok(db) = library.0.lock() else { return out };
+    for chunk in ids.chunks(400) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        let Ok(mut query) = db.prepare(&format!("SELECT track_id, data FROM analysis WHERE track_id IN ({marks})")) else { continue };
+        let rows = query.query_map(rusqlite::params_from_iter(chunk.iter()), |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)));
+        for (id, data) in rows.into_iter().flatten().flatten() {
+            if let Some(features) = serde_json::from_str::<serde_json::Value>(&data).ok().and_then(|v| v.get("features").cloned()) {
+                out.insert(id, features);
+            }
+        }
+    }
+    out
+}

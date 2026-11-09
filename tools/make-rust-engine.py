@@ -74,7 +74,8 @@ cut("  private ramp(param: AudioParam", "  applySettings(settings: DjSettings) {
     const curve = (v: number) => v <= -1 ? -40 : v < 0 ? v * 26 : v * 6;
     const x = Math.abs(s.filter) < .02 ? 0 : s.filter;
     this.send({ type: 'mix',
-      trim: db(s.gain + (this.settings.autoGain ? this.autoGainDb : 0)),
+      // AutoGain sets Trim itself (readAnalysis), so the knob is what plays.
+      trim: db(s.gain),
       highDb: curve(s.eq.high), midDb: curve(s.eq.mid), lowDb: curve(this.autoEq ?? s.eq.low),
       lowpass: x < 0 ? 20000 * (200 / 20000) ** -x : 20000,
       highpass: x > 0 ? 10 * (8000 / 10) ** x : 10,

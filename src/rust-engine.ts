@@ -227,7 +227,8 @@ export class DjDeck extends Emitter {
     const wait = this.state.sampleBeat && this.state.playing ? this.secondsToBeat() : null;
     const at = wait == null ? 0 : now() + wait;
     const bpm = this.effectiveBpm();
-    if (this.state.sampleLoop && bpm) this.samples.loop(slot, at, 60 / bpm);
+    // Over the loop length the dots under the pads show (one bar unless the DJ changed it).
+    if (this.state.sampleLoop && bpm) this.samples.loop(slot, at, 60 / bpm, this.state.loopSize);
     else this.samples.play(slot, at);
   }
 
@@ -245,7 +246,8 @@ export class DjDeck extends Emitter {
     const curve = (v: number) => v <= -1 ? -40 : v < 0 ? v * 26 : v * 6;
     const x = Math.abs(s.filter) < .02 ? 0 : s.filter;
     this.send({ type: 'mix',
-      trim: db(s.gain + (this.settings.autoGain ? this.autoGainDb : 0)),
+      // AutoGain sets Trim itself (readAnalysis), so the knob is what plays.
+      trim: db(s.gain),
       highDb: curve(s.eq.high), midDb: curve(s.eq.mid), lowDb: curve(this.autoEq ?? s.eq.low),
       lowpass: x < 0 ? 20000 * (200 / 20000) ** -x : 20000,
       highpass: x > 0 ? 10 * (8000 / 10) ** x : 10,
@@ -359,7 +361,10 @@ export class DjDeck extends Emitter {
     const key = trackKey(features);
     const lufs = typeof features?.integratedLufs === 'number' ? features.integratedLufs as number : null;
     this.autoGainDb = lufs != null ? clamp(-14 - lufs, -9, 6) : 0;
-    return { bpm, estimated, beatsMs,
+    // AutoGain: Trim goes to the step that brings the song to -14 LUFS, where the DJ can see it
+    // and turn it from there.
+    const trim = this.settings.autoGain ? { gain: clamp(this.autoGainDb, -12, 12) } : {};
+    return { ...trim, bpm, estimated, beatsMs,
       downbeatsMs: grid.downbeatsMs.length ? grid.downbeatsMs : beatsMs.filter((_, i) => i % 4 === 0),
       listedBpm: features?.bpm ?? null, lufs, autoGainDb: this.autoGainDb,
       vocals: analysis?.vocalRegions ?? null, camelot: key?.label ?? null, standardKey: key?.standardLabel ?? null,

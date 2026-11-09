@@ -199,10 +199,13 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
         list = await withAnalysis(list);
         if (abort.signal.aborted) return;
         setTracks(list); setStatus('idle');
-        const unknown = list.slice(0, 12).filter(x => !x.features && !isLocal(x)).map(x => x.id);
-        if (!unknown.length || offline) return;
-        const features = await fetchFeatures(unknown, abort.signal).catch(() => ({} as Record<string, DjTrack['features']>));
-        if (!abort.signal.aborted) setTracks(current => current.map(x => features[x.id] ? { ...x, features: features[x.id] } : x));
+        // Every row without a tempo gets Cassett's analysis (or this computer's, through the
+        // proxy), a few at a time down the list.
+        const unknown = list.filter(x => !x.features?.bpm && !isLocal(x)).map(x => x.id);
+        for (let i = 0; i < unknown.length && !offline && !abort.signal.aborted; i += 24) {
+          const features = await fetchFeatures(unknown.slice(i, i + 24), abort.signal).catch(() => ({} as Record<string, DjTrack['features']>));
+          if (!abort.signal.aborted) setTracks(current => current.map(x => features[x.id] ? { ...x, features: features[x.id] } : x));
+        }
       }).catch(() => { if (!abort.signal.aborted) setStatus('error'); });
     };
     const timer = setTimeout(start, source.kind === 'search' ? 350 : 0);

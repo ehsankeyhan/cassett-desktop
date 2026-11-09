@@ -145,7 +145,8 @@ pub async fn handle(app: tauri::AppHandle, request: Request<Vec<u8>>) -> Respons
     } else if let Some(answer) = from_media_cache(&request).await {
         answer
     } else {
-        forward(request).await
+        let response = forward(request).await;
+        with_local_analysis(&app, response)
     };
     let headers = response.headers_mut();
     headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.unwrap_or(HeaderValue::from_static("*")));
@@ -218,4 +219,49 @@ fn answer_type(path: &str, head: Option<&[u8]>) -> &'static str {
     let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(head) = head.filter(|h| h.len() >= 12) { seen.insert(path.to_string(), audio_type(head)); }
     seen.get(path).copied().unwrap_or("audio/mpeg")
+}
+
+/// Songs the catalog has no analysis for, but this computer analysed: their rows in any JSON the
+/// API sends (Songs, playlists, search, the DJ library) get the local tempo, key and energy as their
+/// `audioFeatures`, so the app's lists show them as they show Cassett's own.
+fn with_local_analysis(app: &tauri::AppHandle, response: Response<Vec<u8>>) -> Response<Vec<u8>> {
+    let json = response.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.contains("json"));
+    if !json || !response.status().is_success() || response.body().len() > 8 << 20 { return response; }
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(response.body()) else { return response };
+    fn rows<'a>(value: &'a serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Array(items) => items.iter().for_each(|v| rows(v, out)),
+            serde_json::Value::Object(map) => {
+                let song = map.contains_key("trackName") || map.contains_key("audioFeatures");
+                if let (true, Some(id)) = (song, map.get("id").and_then(|v| v.as_str())) { out.push(id.to_string()); }
+                map.values().for_each(|v| rows(v, out));
+            }
+            _ => {}
+        }
+    }
+    let mut ids = Vec::new();
+    rows(&value, &mut ids);
+    if ids.is_empty() { return response; }
+    let found = crate::library::local_features(app, &ids);
+    if found.is_empty() { return response; }
+    fn fill(value: &mut serde_json::Value, found: &std::collections::HashMap<String, serde_json::Value>) {
+        match value {
+            serde_json::Value::Array(items) => items.iter_mut().for_each(|v| fill(v, found)),
+            serde_json::Value::Object(map) => {
+                let id = map.get("id").and_then(|v| v.as_str()).map(str::to_owned);
+                if let Some(features) = id.and_then(|id| found.get(&id)) {
+                    // Cassett's own analysis wins where it has a tempo.
+                    let has_own = map.get("audioFeatures").and_then(|f| f.get("bpm")).is_some_and(|b| b.as_f64().is_some_and(|b| b > 0.0));
+                    if !has_own { map.insert("audioFeatures".into(), features.clone()); }
+                }
+                map.values_mut().for_each(|v| fill(v, found));
+            }
+            _ => {}
+        }
+    }
+    fill(&mut value, &found);
+    let Ok(body) = serde_json::to_vec(&value) else { return response };
+    let (mut parts, _) = response.into_parts();
+    parts.headers.remove(header::CONTENT_LENGTH);
+    Response::from_parts(parts, body)
 }

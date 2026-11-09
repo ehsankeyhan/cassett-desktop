@@ -25,7 +25,9 @@ function start(deck: DjDeck, bank: Bank, slot: number) {
   const bpm = deck.effectiveBpm();
   if (!buffer || !bpm) return false;
   const beat = 60 / bpm;
-  const beats = Math.min(16, 2 ** Math.max(0, Math.ceil(Math.log2(buffer.duration / beat - 0.02))));
+  // Over the deck's loop length (the rhythm under the pads, one bar unless changed).
+  const beats = deck.state.loopSize > 0 ? deck.state.loopSize
+    : Math.min(16, 2 ** Math.max(0, Math.ceil(Math.log2(buffer.duration / beat - 0.02))));
   const id = idOf(buffer);
   running.set(slot, id);
   void invoke('sampler_play', { id, delay: deck.secondsToBeat() ?? 0, period: beats * beat });
