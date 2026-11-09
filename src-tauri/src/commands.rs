@@ -1,0 +1,218 @@
+//! The command API `src/rust-engine.ts` calls.
+
+use crate::audio::{self, decode, fx::Fx, mixer::{Command, MixValues}, Engine, OutputDevice, Status};
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering::{Relaxed, SeqCst}};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::{ipc::Channel, State};
+
+pub struct AudioState {
+    pub engine: Arc<Mutex<Engine>>,
+    /// The newest load per deck: an older one still downloading gives up.
+    pub loads: [AtomicU64; 2],
+    /// The file each deck's song came from, for stem separation.
+    pub sources: Mutex<[Option<std::path::PathBuf>; 2]>,
+}
+
+impl AudioState {
+    pub fn new(engine: Engine) -> Self {
+        Self { engine: Arc::new(Mutex::new(engine)), loads: Default::default(), sources: Mutex::default() }
+    }
+}
+
+const REPORT_EVERY: Duration = Duration::from_millis(16);
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Message {
+    Attach { deck: usize, seq: u64 },
+    Unload { deck: usize },
+    Play { deck: usize, seq: u64 },
+    Pause { deck: usize, seq: u64 },
+    Seek { deck: usize, seconds: f64, seq: u64 },
+    Rate { deck: usize, rate: f64, key_lock: bool },
+    StopTime { deck: usize, seconds: f64 },
+    Reverse { deck: usize, on: bool },
+    Pitch { deck: usize, semitones: f64 },
+    Loop { deck: usize, start: Option<f64>, end: Option<f64> },
+    ScrubStart { deck: usize, seconds: f64 },
+    ScrubMove { deck: usize, seconds: f64 },
+    ScrubEnd { deck: usize, seq: u64 },
+    StemGains { deck: usize, gains: [f32; 4] },
+    Mix { deck: usize, trim: f32, high_db: f32, mid_db: f32, low_db: f32, lowpass: f32, highpass: f32, channel: f32 },
+    CueSend { deck: usize, gain: f32 },
+    Output { deck: usize, gain: f32 },
+    SetFx { deck: usize, name: Option<String> },
+    FxParams { deck: usize, power: f32, x: f32, beat: f32 },
+    FxHit { deck: usize, seconds: f32 },
+    Volume { value: f32 },
+    Limiter { on: bool },
+    HeadsetVolume { value: f32 },
+    HeadsetMix { cue: f32, master: f32 },
+}
+
+#[tauri::command]
+pub fn audio_send(state: State<AudioState>, message: Message) -> Result<(), String> {
+    let mut engine = state.engine.lock().map_err(|e| e.to_string())?;
+    let command = match message {
+        Message::Attach { deck, seq } => {
+            let track = engine.pending.get_mut(deck).and_then(Option::take).ok_or("nothing loaded")?;
+            Command::Attach(deck, track, seq)
+        }
+        Message::Unload { deck } => Command::Unload(deck),
+        Message::Play { deck, seq } => Command::Play(deck, seq),
+        Message::Pause { deck, seq } => Command::Pause(deck, seq),
+        Message::Seek { deck, seconds, seq } => Command::Seek(deck, seconds, seq),
+        Message::Rate { deck, rate, key_lock } => Command::Rate(deck, rate, key_lock),
+        Message::StopTime { deck, seconds } => Command::StopTime(deck, seconds),
+        Message::Reverse { deck, on } => Command::Reverse(deck, on),
+        Message::Pitch { deck, semitones } => Command::Pitch(deck, semitones),
+        Message::Loop { deck, start, end } => Command::Loop(deck, start.zip(end)),
+        Message::ScrubStart { deck, seconds } => Command::ScrubStart(deck, seconds),
+        Message::ScrubMove { deck, seconds } => Command::ScrubMove(deck, seconds),
+        Message::ScrubEnd { deck, seq } => Command::ScrubEnd(deck, seq),
+        Message::Mix { deck, trim, high_db, mid_db, low_db, lowpass, highpass, channel } =>
+            Command::Mix(deck, MixValues { trim, high_db, mid_db, low_db, lowpass, highpass, channel }),
+        Message::StemGains { deck, gains } => Command::StemGains(deck, gains),
+        Message::CueSend { deck, gain } => Command::CueSend(deck, gain),
+        Message::Output { deck, gain } => Command::Output(deck, gain),
+        // Built here: an effect allocates, which the audio thread must not.
+        Message::SetFx { deck, name } => Command::SetFx(deck, name.and_then(|n| Fx::new(&n, engine.rate())).map(Box::new)),
+        Message::FxParams { deck, power, x, beat } => Command::FxParams(deck, power, x, beat),
+        Message::FxHit { deck, seconds } => Command::FxHit(deck, seconds),
+        Message::Volume { value } => Command::Volume(value),
+        Message::Limiter { on } => Command::Limiter(on),
+        Message::HeadsetVolume { value } => Command::HeadsetVolume(value),
+        Message::HeadsetMix { cue, master } => Command::HeadsetMix(cue, master),
+    };
+    let deck_ok = !matches!(&command, Command::Attach(d, ..) | Command::Unload(d) | Command::Play(d, _) | Command::Pause(d, _)
+        | Command::Seek(d, ..) | Command::Rate(d, ..) | Command::StopTime(d, _) | Command::Reverse(d, _) | Command::Pitch(d, _)
+        | Command::Loop(d, _) | Command::ScrubStart(d, _) | Command::ScrubMove(d, _) | Command::ScrubEnd(d, _) | Command::Mix(d, _) | Command::StemGains(d, _)
+        | Command::CueSend(d, _) | Command::Output(d, _) | Command::SetFx(d, _) | Command::FxParams(d, ..) | Command::FxHit(d, _) if *d > 1);
+    if !deck_ok { return Err("no such deck".into()); }
+    engine.send(command)
+}
+
+#[tauri::command]
+pub fn sampler_load(state: State<AudioState>, id: u32, rate: u32, samples: Vec<f32>) -> Result<(), String> {
+    state.engine.lock().map_err(|e| e.to_string())?.send(Command::SampleLoad(id, Arc::new(decode::Track { samples, rate })))
+}
+#[tauri::command]
+pub fn sampler_play(state: State<AudioState>, id: u32, delay: f32, period: Option<f32>) -> Result<(), String> {
+    state.engine.lock().map_err(|e| e.to_string())?.send(Command::SamplePlay(id, delay, period))
+}
+#[tauri::command]
+pub fn sampler_stop(state: State<AudioState>, id: u32) -> Result<(), String> {
+    state.engine.lock().map_err(|e| e.to_string())?.send(Command::SampleStop(id))
+}
+#[tauri::command]
+pub fn sampler_volume(state: State<AudioState>, value: f32) -> Result<(), String> {
+    state.engine.lock().map_err(|e| e.to_string())?.send(Command::SampleVolume(value))
+}
+
+#[tauri::command]
+pub fn audio_list_outputs() -> Result<Vec<OutputDevice>, String> {
+    audio::list_outputs()
+}
+
+/// Empty means the system default, for each of the two.
+#[tauri::command]
+pub fn audio_set_devices(state: State<AudioState>, master: String, headset: String) -> Result<(), String> {
+    let as_option = |id: &str| (!id.is_empty()).then(|| id.to_owned());
+    state.engine.lock().map_err(|e| e.to_string())?.set_devices(as_option(&master).as_deref(), &as_option(&headset))
+}
+
+#[derive(Serialize, Clone)]
+pub struct DeckReport {
+    position: f64,
+    seq: u64,
+    ended_seq: u64,
+    peak: f32,
+    pre_peak: f32,
+}
+
+#[derive(Serialize, Clone)]
+pub struct Report {
+    decks: [DeckReport; 2],
+    master_peak: f32,
+}
+
+/// Positions and meters, sent as long as the page listens.
+#[tauri::command]
+pub fn audio_subscribe(state: State<AudioState>, on_report: Channel<Report>) -> Result<(), String> {
+    let meters = state.engine.lock().map_err(|e| e.to_string())?.meters();
+    std::thread::spawn(move || {
+        let take = |slot: &std::sync::atomic::AtomicU32| f32::from_bits(slot.swap(0, Relaxed));
+        loop {
+            std::thread::sleep(REPORT_EVERY);
+            let deck = |d: usize| {
+                let m = &meters.decks[d];
+                DeckReport { position: f64::from_bits(m.position.load(Relaxed)), seq: m.seq.load(Relaxed), ended_seq: m.ended_seq.load(Relaxed), peak: take(&m.peak), pre_peak: take(&m.pre_peak) }
+            };
+            let report = Report { decks: [deck(0), deck(1)], master_peak: take(&meters.master_peak) };
+            if on_report.send(report).is_err() { break; }
+        }
+    });
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub struct Loaded {
+    duration: f64,
+    peaks: decode::Peaks,
+}
+
+/// `source` is an `/api/...` path on the live catalog or a local file. Decodes and holds the track
+/// until the deck takes it with `attach`. `None` means a newer load replaced this one.
+#[tauri::command]
+pub async fn deck_load(app: tauri::AppHandle, state: State<'_, AudioState>, deck: usize, source: String, on_progress: Channel<f32>) -> Result<Option<Loaded>, String> {
+    if deck > 1 { return Err("no such deck".into()); }
+    let token = state.loads[deck].fetch_add(1, SeqCst) + 1;
+    let current = |state: &AudioState| state.loads[deck].load(SeqCst) == token;
+    let local = crate::downloads::local_file(&app, &source);
+    let bytes = if let Some(file) = local {
+        std::fs::read(file).map_err(|e| e.to_string())?
+    } else if source.starts_with("/api/") {
+        let mut response = crate::api_proxy::start_download(&source).await?;
+        let total = response.content_length().unwrap_or(0) as usize;
+        let mut bytes = Vec::with_capacity(total);
+        let mut shown = 0.0;
+        while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+            if !current(&state) { return Ok(None); }
+            bytes.extend_from_slice(&chunk);
+            let progress = bytes.len() as f32 / total.max(1) as f32;
+            if total > 0 && progress - shown > 0.04 {
+                shown = progress;
+                let _ = on_progress.send(progress);
+            }
+        }
+        bytes
+    } else if let Some(id) = source.strip_prefix("local-track:") {
+        let path = crate::library::local_path(&app, id).ok_or("this song is no longer in your folders")?;
+        tauri::async_runtime::spawn_blocking(move || std::fs::read(path)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?
+    } else {
+        let source = source.strip_prefix("file://").map(str::to_owned).unwrap_or(source);
+        tauri::async_runtime::spawn_blocking(move || std::fs::read(source)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?
+    };
+    // Kept for the stem worker, which reads a file.
+    let kept = crate::stems::keep_source(&app, deck, &bytes);
+    if let Ok(mut sources) = state.sources.lock() { sources[deck] = kept; }
+    let (track, peaks) = tauri::async_runtime::spawn_blocking(move || {
+        decode::decode(bytes).map(|track| { let peaks = decode::compute_peaks(&track); (track, peaks) })
+    }).await.map_err(|e| e.to_string())??;
+    if !current(&state) { return Ok(None); }
+    let duration = track.seconds();
+    state.engine.lock().map_err(|e| e.to_string())?.pending[deck] = Some(Arc::new(track));
+    Ok(Some(Loaded { duration, peaks }))
+}
+
+#[tauri::command]
+pub fn deck_cancel_load(state: State<AudioState>, deck: usize) {
+    if let Some(load) = state.loads.get(deck) { load.fetch_add(1, SeqCst); }
+}
+
+#[tauri::command]
+pub fn audio_status(state: State<AudioState>) -> Result<Status, String> {
+    Ok(state.engine.lock().map_err(|e| e.to_string())?.status())
+}

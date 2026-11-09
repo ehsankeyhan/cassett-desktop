@@ -1,0 +1,5 @@
+{
+  "bundle": {
+    "resources": { "resources/windows/onnxruntime.dll": "onnxruntime.dll", "resources/windows/DirectML.dll": "DirectML.dll" }
+  }
+}

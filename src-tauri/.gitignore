@@ -1,0 +1,5 @@
+target
+gen
+resources/libonnxruntime.dylib
+resources/windows/
+resources/*.dylib

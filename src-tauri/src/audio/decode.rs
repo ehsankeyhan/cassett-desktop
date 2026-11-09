@@ -1,0 +1,126 @@
+//! Whole-file decode with symphonia: DJ decks need instant seeking, so tracks live in memory.
+
+use std::io::Cursor;
+use symphonia::core::{
+    codecs::audio::AudioDecoderOptions,
+    errors::Error,
+    formats::{probe::Hint, FormatOptions, TrackType},
+    io::MediaSourceStream,
+    meta::MetadataOptions,
+};
+
+pub struct Track {
+    /// Interleaved stereo.
+    pub samples: Vec<f32>,
+    pub rate: u32,
+}
+
+impl Track {
+    pub fn frames(&self) -> usize {
+        self.samples.len() / 2
+    }
+    pub fn seconds(&self) -> f64 {
+        self.frames() as f64 / self.rate as f64
+    }
+}
+
+pub fn decode(bytes: Vec<u8>) -> Result<Track, String> {
+    let source = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
+    let mut format = symphonia::default::get_probe()
+        .probe(&Hint::new(), source, FormatOptions::default(), MetadataOptions::default())
+        .map_err(|e| format!("unsupported file: {e}"))?;
+    let track = format.default_track(TrackType::Audio).ok_or("no audio track")?;
+    let track_id = track.id;
+    let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("no audio parameters")?;
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(params, &AudioDecoderOptions::default())
+        .map_err(|e| format!("unsupported codec: {e}"))?;
+
+    let (mut samples, mut rate, mut block) = (Vec::new(), 0, Vec::<f32>::new());
+    loop {
+        let packet = match format.next_packet() {
+            Ok(Some(packet)) => packet,
+            Ok(None) => break,
+            Err(error) => return Err(error.to_string()),
+        };
+        if packet.track_id != track_id {
+            continue;
+        }
+        let decoded = match decoder.decode(&packet) {
+            Ok(decoded) => decoded,
+            Err(Error::DecodeError(_)) | Err(Error::IoError(_)) => continue, // a damaged frame costs that frame only
+            Err(error) => return Err(error.to_string()),
+        };
+        rate = decoded.spec().rate();
+        let channels = decoded.spec().channels().count().max(1);
+        block.resize(decoded.samples_interleaved(), 0.0);
+        decoded.copy_to_slice_interleaved(&mut block);
+        for frame in block.chunks_exact(channels) {
+            samples.push(frame[0]);
+            samples.push(if channels > 1 { frame[1] } else { frame[0] });
+        }
+    }
+    if samples.is_empty() {
+        return Err("no audio decoded".into());
+    }
+    Ok(Track { samples, rate })
+}
+
+pub const PEAKS_PER_SECOND: usize = 100;
+
+#[derive(serde::Serialize)]
+pub struct Peaks {
+    pub low: Vec<u8>,
+    pub mid: Vec<u8>,
+    pub high: Vec<u8>,
+}
+
+/// Waveform columns, the same one-pole split as `computePeaks` in `lib/dj/waveform.ts`.
+pub fn compute_peaks(track: &Track) -> Peaks {
+    let rate = track.rate as f32;
+    let window = (track.rate as usize / PEAKS_PER_SECOND).max(1);
+    let low_coef = 1.0 - (-std::f32::consts::TAU * 200.0 / rate).exp();
+    let high_coef = 1.0 - (-std::f32::consts::TAU * 2500.0 / rate).exp();
+    let (mut lp, mut mp) = (0f32, 0f32);
+    let count = track.frames() / window;
+    let mut peaks = Peaks { low: Vec::with_capacity(count), mid: Vec::with_capacity(count), high: Vec::with_capacity(count) };
+    for column in track.samples.chunks_exact(window * 2) {
+        let (mut l, mut m, mut h) = (0f32, 0f32, 0f32);
+        for frame in column.chunks_exact(2) {
+            let s = (frame[0] + frame[1]) / 2.0;
+            lp += low_coef * (s - lp);
+            mp += high_coef * (s - mp);
+            h = h.max((s - mp).abs());
+            m = m.max((mp - lp).abs());
+            l = l.max(lp.abs());
+        }
+        peaks.low.push((l * 300.0).min(255.0) as u8);
+        peaks.mid.push((m * 300.0).min(255.0) as u8);
+        peaks.high.push((h * 320.0).min(255.0) as u8);
+    }
+    peaks
+}
+
+/// The cover picture inside a file's tags, if it has one: (media type, bytes).
+pub fn embedded_art(bytes: Vec<u8>) -> Option<(String, Vec<u8>)> {
+    use symphonia::core::meta::StandardVisualKey;
+    let source = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
+    let mut format = symphonia::default::get_probe()
+        .probe(&Hint::new(), source, FormatOptions::default(), MetadataOptions::default())
+        .ok()?;
+    let mut metadata = format.metadata();
+    let mut best: Option<(String, Vec<u8>, bool)> = None;
+    loop {
+        if let Some(revision) = metadata.current() {
+            for visual in &revision.media.visuals {
+                let front = visual.usage == Some(StandardVisualKey::FrontCover);
+                if best.as_ref().is_none_or(|(_, _, had_front)| front && !had_front) {
+                    let kind = visual.media_type.clone().unwrap_or_else(|| "image/jpeg".into());
+                    best = Some((kind, visual.data.to_vec(), front));
+                }
+            }
+        }
+        if metadata.pop().is_none() { break; }
+    }
+    best.map(|(kind, data, _)| (kind, data))
+}

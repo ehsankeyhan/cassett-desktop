@@ -1,0 +1,189 @@
+# Builds the desktop app for Apple Silicon, Intel Macs and Windows, and puts the three installers
+# on Cassett's storage under fixed names (the bucket keeps the versions):
+#   downloads/desktop/applesilicon.dmg
+#   downloads/desktop/appleintel.dmg
+#   downloads/desktop/windows.exe
+#
+# Run it from the Actions tab (Run workflow). It needs these repository secrets:
+#   WEB_REPO_TOKEN        read access to ehsankeyhan/cassett-iran (the console is the web app's code)
+#   S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, S3_BUCKET_NAME, S3_ENDPOINT, S3_REGION
+# and optionally the variable WEB_REF (the cassett-iran branch to build against).
+
+name: Desktop release
+
+on:
+  workflow_dispatch:
+    inputs:
+      web_ref:
+        description: cassett-iran branch or commit to build with
+        required: false
+        default: ''
+
+concurrency:
+  group: desktop-release
+  cancel-in-progress: true
+
+env:
+  WEB_REF: ${{ inputs.web_ref || vars.WEB_REF || 'codex/web-live-automix' }}
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Apple Silicon
+            os: macos-14
+            target: aarch64-apple-darwin
+            config: src-tauri/tauri.mac-arm64.conf.json
+            bundle: app
+            artifact: applesilicon.dmg
+          - name: Intel Mac
+            os: macos-14
+            target: x86_64-apple-darwin
+            config: src-tauri/tauri.mac-x86_64.conf.json
+            bundle: app
+            artifact: appleintel.dmg
+          - name: Windows
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            config: ''
+            bundle: nsis
+            artifact: windows.exe
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The two repos side by side, as on a developer's machine: vite.config.ts reads ../cassett-iran.
+      - uses: actions/checkout@v4
+        with:
+          path: cassett-desktop
+      - uses: actions/checkout@v4
+        with:
+          repository: ehsankeyhan/cassett-iran
+          ref: ${{ env.WEB_REF }}
+          token: ${{ secrets.WEB_REPO_TOKEN }}
+          path: cassett-iran
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: |
+            cassett-desktop/package-lock.json
+            cassett-iran/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cassett-desktop/src-tauri -> target
+          key: ${{ matrix.target }}
+
+      - name: Install web dependencies
+        working-directory: cassett-iran
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Install desktop dependencies
+        working-directory: cassett-desktop
+        run: npm ci --no-audit --no-fund
+
+      # ONNX Runtime (and DirectML on Windows) for the stem and analysis models.
+      - name: Fetch ONNX Runtime (macOS)
+        if: runner.os == 'macOS'
+        working-directory: cassett-desktop
+        run: zsh tools/fetch-onnxruntime.sh
+
+      - name: Fetch ONNX Runtime and DirectML (Windows)
+        if: runner.os == 'Windows'
+        working-directory: cassett-desktop
+        shell: pwsh
+        run: |
+          $work = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "ort")
+          $out = "src-tauri/resources/windows"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Invoke-WebRequest https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.24.4/microsoft.ml.onnxruntime.directml.1.24.4.nupkg -OutFile "$work/ort.zip"
+          Invoke-WebRequest https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg -OutFile "$work/dml.zip"
+          Expand-Archive "$work/ort.zip" "$work/ort"
+          Expand-Archive "$work/dml.zip" "$work/dml"
+          Copy-Item "$work/ort/runtimes/win-x64/native/onnxruntime.dll" $out
+          Copy-Item "$work/dml/bin/x64-win/DirectML.dll" $out
+          Get-ChildItem $out
+
+      - name: Build
+        working-directory: cassett-desktop
+        env:
+          NODE_ENV: production
+        run: |
+          args=(--target "${{ matrix.target }}" --bundles "${{ matrix.bundle }}")
+          if [ -n "${{ matrix.config }}" ]; then args+=(--config "${{ matrix.config }}"); fi
+          npx tauri build "${args[@]}"
+
+      # A plain DMG with the app and an Applications shortcut, made with hdiutil directly (Tauri's
+      # own DMG script drives Finder, which is unreliable on build machines).
+      - name: Make DMG
+        if: runner.os == 'macOS'
+        working-directory: cassett-desktop
+        run: |
+          app="src-tauri/target/${{ matrix.target }}/release/bundle/macos/Cassett.app"
+          stage=$(mktemp -d)
+          cp -R "$app" "$stage/"
+          ln -s /Applications "$stage/Applications"
+          hdiutil create -volname Cassett -srcfolder "$stage" -ov -format UDZO "$RUNNER_TEMP/${{ matrix.artifact }}"
+          ls -lh "$RUNNER_TEMP/${{ matrix.artifact }}"
+
+      - name: Collect installer (Windows)
+        if: runner.os == 'Windows'
+        working-directory: cassett-desktop
+        run: |
+          exe=$(ls src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe | head -1)
+          cp "$exe" "$RUNNER_TEMP/${{ matrix.artifact }}"
+          ls -lh "$RUNNER_TEMP/${{ matrix.artifact }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ runner.temp }}/${{ matrix.artifact }}
+          retention-days: 7
+          compression-level: 0
+
+  upload:
+    name: Upload to storage
+    needs: build
+    # Whatever built goes up, even if another platform failed.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: installers
+          merge-multiple: true
+
+      - name: Upload
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ secrets.S3_REGION }}
+          BUCKET: ${{ secrets.S3_BUCKET_NAME }}
+          ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+        run: |
+          set -euo pipefail
+          ls -lh installers
+          for file in installers/*; do
+            name=$(basename "$file")
+            case "$name" in
+              *.dmg) type=application/x-apple-diskimage ;;
+              *.exe) type=application/vnd.microsoft.portable-executable ;;
+              *) continue ;;
+            esac
+            # Same name every release, so caches must check back; the bucket keeps old versions.
+            aws s3 cp "$file" "s3://$BUCKET/downloads/desktop/$name" --endpoint-url "$ENDPOINT" \
+              --acl public-read --content-type "$type" --cache-control "no-cache" \
+              --content-disposition "attachment; filename=\"Cassett-$name\""
+            echo "uploaded downloads/desktop/$name"
+          done

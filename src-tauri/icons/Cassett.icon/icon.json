@@ -1,0 +1,48 @@
+{
+  "groups": [
+    {
+      "layers": [
+        {
+          "name": "layer",
+          "glass": false,
+          "image-name-specializations": [
+            {
+              "value": "layer.png"
+            },
+            {
+              "appearance": "dark",
+              "value": "dark.png"
+            }
+          ]
+        }
+      ],
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      },
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "specular": false
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  },
+  "fill-specializations": [
+    {
+      "value": {
+        "solid": "srgb:0.68627,1.00000,0.00000,1.00000"
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "solid": "srgb:0.12157,0.12157,0.12157,1.00000"
+      }
+    }
+  ]
+}
