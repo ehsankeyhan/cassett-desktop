@@ -78,19 +78,6 @@ fn runtime(app: &AppHandle) -> Result<&'static ort::environment::Environment, St
 /// compile the model twice at once, which on an 8 GB Mac ends in swapping and looks like a hang.
 static BUILDING: Mutex<()> = Mutex::new(());
 
-/// Marks a graphics processor that gave wrong stems: from then on this computer separates on the
-/// processor. Some GPUs and drivers (Intel's integrated ones above all) compute this model wrongly
-/// under DirectML, and on Macs CoreML could too.
-const GPU_WRONG: &str = "gpu-wrong-results";
-/// Written beside stems that passed the check, so saved stems are known good.
-const CHECKED: &str = "checked";
-/// What `separate_song` returns when the stems do not add back up to the song.
-const WRONG_RESULTS: &str = "the graphics processor returned wrong results";
-
-fn gpu_known_wrong(app: &AppHandle) -> bool {
-    folder(app, "models").map(|m| m.join(GPU_WRONG).exists()).unwrap_or(false)
-}
-
 /// The same model on the processor alone: slower, always right.
 fn cpu_session(app: &AppHandle, model: &Path) -> Result<&'static Mutex<Session>, String> {
     static SESSION: OnceLock<Mutex<Session>> = OnceLock::new();
@@ -104,10 +91,6 @@ fn cpu_session(app: &AppHandle, model: &Path) -> Result<&'static Mutex<Session>,
 }
 
 fn session(app: &AppHandle, model: &Path) -> Result<&'static Mutex<Session>, String> {
-    if gpu_known_wrong(app) {
-        DEVICE.set("processor").ok();
-        return cpu_session(app, model);
-    }
     static SESSION: OnceLock<Mutex<Session>> = OnceLock::new();
     if let Some(found) = SESSION.get() { return Ok(found); }
     let _only_one = BUILDING.lock().map_err(|e| e.to_string())?;
@@ -220,12 +203,6 @@ fn separate_song(app: &AppHandle, session: &Mutex<Session>, mix: &[Vec<f32>; 2],
                 for i in 0..wanted { parts[s][c][i] = wave[inner + i] + branch[inner + i]; }
             }
         }
-        // The four parts of a right separation add back up to the song, within a few percent.
-        // Wrong results from a GPU (garbled, noisy, NaN) do not: stop and let the caller redo the
-        // song on the processor.
-        if !adds_up(&parts, [&song[0][offset..offset + wanted], &song[1][offset..offset + wanted]]) {
-            return Err(WRONG_RESULTS.into());
-        }
         for s in 0..4 {
             for c in 0..2 {
                 for i in 0..wanted { out[s][c][offset + i] += parts[s][c][i] * weight[i]; }
@@ -239,23 +216,6 @@ fn separate_song(app: &AppHandle, session: &Mutex<Session>, mix: &[Vec<f32>; 2],
         }
     }
     Ok(Some(out))
-}
-
-/// Whether four separated parts sum back to the input: residual under 5% of its energy, and every
-/// value a number. A right separation leaves about 0.01% (measured, CoreML and CPU); a broken one
-/// is nowhere near.
-fn adds_up(parts: &[[Vec<f32>; 2]; 4], input: [&[f32]; 2]) -> bool {
-    let (mut residual, mut energy) = (0f64, 0f64);
-    for c in 0..2 {
-        for i in 0..input[c].len() {
-            let sum: f32 = parts.iter().map(|p| p[c][i]).sum();
-            if !sum.is_finite() { return false; }
-            let x = input[c][i] as f64;
-            residual += (sum as f64 - x).powi(2);
-            energy += x * x;
-        }
-    }
-    energy < 1e-6 || residual / energy < 0.05
 }
 
 /// 32-bit float WAV, which the deck's decoder reads back.
@@ -305,7 +265,10 @@ pub fn stems_models() -> Vec<&'static str> {
 
 /// Separates the song on `deck`, then switches the deck to its stems. Done before: at once.
 #[tauri::command]
-pub fn stems_separate(app: AppHandle, state: State<AudioState>, deck: usize, model: String, track: Option<String>) -> Result<(), String> {
+/// `processor`: separate on the processor, even if this song has stems already: for when the
+/// graphics processor's stems sound wrong (some GPUs and drivers compute the model badly).
+pub fn stems_separate(app: AppHandle, state: State<AudioState>, deck: usize, model: String, track: Option<String>, processor: Option<bool>) -> Result<(), String> {
+    let processor = processor.unwrap_or(false);
     let song_id = track;
     let _ = model;
     if deck > 1 { return Err("no such deck".into()); }
@@ -325,9 +288,9 @@ pub fn stems_separate(app: AppHandle, state: State<AudioState>, deck: usize, mod
             let _ = app.emit("stems", Event { deck, track: song_id.clone(), model: "htdemucs", status, progress, seconds: Some(began.elapsed().as_secs_f32()), song_seconds: None, message, device: DEVICE.get().copied() });
         };
         let result: Result<Option<f32>, String> = (|| {
-            // Stems saved before the check existed may be a GPU's wrong ones: only checked ones are reused.
-            let saved = STEM_FILES.iter().all(|name| out.join(format!("{name}.wav")).exists()) && out.join(CHECKED).exists();
-            if !saved {
+            // Saved stems are reused, unless the listener asked to redo them on the processor.
+            let saved = STEM_FILES.iter().all(|name| out.join(format!("{name}.wav")).exists());
+            if !saved || processor {
                 let model = tauri::async_runtime::block_on(crate::models::ensure(&app, &crate::models::HTDEMUCS, &|share, mb| tell("downloading", share, Some(format!("{mb} MB")))))?;
                 // The panel counts the seconds, so a slow first preparation does not look stuck.
                 let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -340,7 +303,7 @@ pub fn stems_separate(app: AppHandle, state: State<AudioState>, deck: usize, mod
                         std::thread::sleep(std::time::Duration::from_secs(1));
                     }
                 });
-                let prepared = session(&app, &model);
+                let prepared = if processor { cpu_session(&app, &model) } else { session(&app, &model) };
                 ready.store(true, SeqCst);
                 let session = prepared?;
                 let track = decode::decode(std::fs::read(&source).map_err(|e| e.to_string())?)?;
@@ -350,20 +313,11 @@ pub fn stems_separate(app: AppHandle, state: State<AudioState>, deck: usize, mod
                     tell("working", progress, None);
                     RUNS[deck].load(SeqCst) == run
                 };
-                let separated = match separate_song(&app, session, &mix, &keep_going) {
-                    // The GPU got it wrong: remember that, and do the song again on the processor.
-                    Err(error) if error == WRONG_RESULTS => {
-                        if let Ok(models) = folder(&app, "models") { let _ = std::fs::write(models.join(GPU_WRONG), b""); }
-                        separate_song(&app, cpu_session(&app, &model)?, &mix, &keep_going)?
-                    }
-                    other => other?,
-                };
-                let Some(stems) = separated else { return Ok(None) };
+                let Some(stems) = separate_song(&app, session, &mix, &keep_going)? else { return Ok(None) };
                 std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
                 for (deck_slot, name) in STEM_FILES.iter().enumerate() {
                     write_wav(&out.join(format!("{name}.wav")), &stems[DECK_ORDER[deck_slot]]).map_err(|e| e.to_string())?;
                 }
-                let _ = std::fs::write(out.join(CHECKED), b"");
                 if let Some(id) = &song_id { crate::library::remember_stems(&app, id, &out); }
                 if !still_here() { return Ok(None); }
                 attach(&engine, deck, &out)?;
@@ -423,19 +377,3 @@ pub async fn stems_export(app: AppHandle, track: String, parts: Vec<String>, des
     Ok(written)
 }
 
-#[cfg(test)]
-mod check {
-    #[test]
-    fn parts_that_add_up_pass_and_garbage_does_not() {
-        let input: Vec<f32> = (0..4000).map(|i| (i as f32 * 0.01).sin()).collect();
-        let quarter: Vec<f32> = input.iter().map(|v| v / 4.0).collect();
-        let good = [0; 4].map(|_| [quarter.clone(), quarter.clone()]);
-        assert!(super::adds_up(&good, [&input, &input]));
-        let noise: Vec<f32> = (0..4000).map(|i| ((i * 7919) % 200) as f32 / 100.0 - 1.0).collect();
-        let bad = [0; 4].map(|_| [noise.clone(), noise.clone()]);
-        assert!(!super::adds_up(&bad, [&input, &input]));
-        let mut nan = good.clone();
-        nan[2][1][10] = f32::NAN;
-        assert!(!super::adds_up(&nan, [&input, &input]));
-    }
-}

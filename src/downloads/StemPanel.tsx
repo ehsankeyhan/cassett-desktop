@@ -13,9 +13,9 @@ type Event = { deck: number; track?: string | null; status: 'downloading' | 'pre
 const PARTS = ['vocals', 'drums', 'bass', 'other'] as const;
 const WORDS = {
   en: { title: 'Stems', hint: 'Vocal, drums, bass and melody on their own', empty: 'Load a song first', separate: 'Separate', again: 'Try again', getting: 'Getting ready…', working: 'Separating', steps: ['Downloading model (one time)', 'Loading model', 'Separating'], failed: 'Could not separate this song',
-    parts: { vocals: 'Vocal', drums: 'Drums', bass: 'Bass', other: 'Melody' }, save: 'Save to this computer', saveAll: 'Save all', saved: 'Saved', saveFailed: 'Could not save', open: 'Open', minimize: 'Minimize' },
+    parts: { vocals: 'Vocal', drums: 'Drums', bass: 'Bass', other: 'Melody' }, save: 'Save to this computer', saveAll: 'Save all', saved: 'Saved', saveFailed: 'Could not save', redo: 'Stems sound wrong? Redo this song on the processor (slower, always right)', open: 'Open', minimize: 'Minimize' },
   fa: { title: 'استم', hint: 'وکال، درامز، بیس و ملودی جدا', empty: 'اول یه آهنگ لود کن', separate: 'جدا کردن', again: 'دوباره', getting: 'در حال آماده شدن…', working: 'در حال جدا کردن', steps: ['دانلود مدل (فقط یک بار)', 'آماده کردن مدل', 'در حال جدا کردن'], failed: 'جدا کردن این آهنگ انجام نشد',
-    parts: { vocals: 'وکال', drums: 'درامز', bass: 'بیس', other: 'ملودی' }, save: 'ذخیره روی این کامپیوتر', saveAll: 'ذخیره همه', saved: 'ذخیره شد', saveFailed: 'ذخیره نشد', open: 'باز کردن', minimize: 'کوچک کردن' },
+    parts: { vocals: 'وکال', drums: 'درامز', bass: 'بیس', other: 'ملودی' }, save: 'ذخیره روی این کامپیوتر', saveAll: 'ذخیره همه', saved: 'ذخیره شد', saveFailed: 'ذخیره نشد', redo: 'استم‌ها خراب‌اند؟ این آهنگ رو با پردازنده دوباره جدا کن (کندتر، همیشه درست)', open: 'باز کردن', minimize: 'کوچک کردن' },
 };
 const SHUT_KEY = 'cassett:dj-stems-shut';
 const readShut = () => { try { return localStorage.getItem(SHUT_KEY) === '1'; } catch { return false; } };
@@ -64,9 +64,10 @@ export default function StemPanel({ deck, hasTrack, trackId, title }: { deck: nu
   useEffect(() => { setRun(null); setGains([1, 1, 1, 1]); }, [hasTrack]);
   const known = useKnown();
   const saved = hasTrack && !!trackId && known.stems.has(trackId);
-  const separate = () => {
+  // `processor`: redo on the processor, over the saved stems (for a GPU that gets them wrong).
+  const separate = (processor = false) => {
     setRun({ deck, status: 'preparing', progress: 0, message: null });
-    void invoke('stems_separate', { deck, model: 'htdemucs', track: trackId })
+    void invoke('stems_separate', { deck, model: 'htdemucs', track: trackId, processor })
       .catch(error => setRun({ deck, status: 'failed', progress: 0, message: String(error) }));
   };
   useEffect(() => { if (saved) void invoke('stems_separate', { deck, model: 'htdemucs', track: trackId }).catch(() => undefined); }, [saved, deck, trackId]);
@@ -119,6 +120,9 @@ export default function StemPanel({ deck, hasTrack, trackId, title }: { deck: nu
               </div>
             ))}
           </div>
+          <button type="button" className="dj-stems__all" title={t.redo} aria-label={t.redo} onClick={() => separate(true)}>
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M10 6a4 4 0 1 1-1.2-2.9M10 1.8v2.4H7.6" /></svg>
+          </button>
           <button type="button" className="dj-stems__all" title={note || t.saveAll} aria-label={t.saveAll} data-note={note || undefined}
             onClick={() => void exportParts(PARTS)}>
             {note ? '✓' : <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.5v6.5M3.2 5.4 6 8.2l2.8-2.8M2 10.5h8" /></svg>}
@@ -135,7 +139,7 @@ export default function StemPanel({ deck, hasTrack, trackId, title }: { deck: nu
           <span className="dj-stems__status" data-failed={failed || undefined} title={run?.message ?? undefined}>
             {failed ? t.failed : hasTrack ? t.hint : t.empty}
           </span>
-          <button type="button" className="dj-stems__go" disabled={!hasTrack} onClick={separate}>{failed ? t.again : t.separate}</button>
+          <button type="button" className="dj-stems__go" disabled={!hasTrack} onClick={() => separate()}>{failed ? t.again : t.separate}</button>
         </div>
       )}
     </section>
