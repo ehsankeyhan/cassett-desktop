@@ -1,0 +1,37 @@
+/* The window's own top bar (src/window-chrome.tsx). macOS draws its red, yellow and green buttons
+   from (22, 30) in tauri.conf.json, which puts their middle about 28px down (measured: y 18 put it
+   at 16): the arrows share that line. */
+:root { --chrome-line: 56px; }
+html[data-chrome="windows"] { --chrome-line: 32px; }
+
+.window-chrome { position: fixed; top: 0; left: 0; right: 0; height: 8px; z-index: 2000; display: flex; }
+.window-chrome__lead { position: fixed; top: 0; left: 0; height: var(--chrome-line); z-index: 9999; display: flex; align-items: center; padding-left: 92px; }
+html[data-chrome="windows"] .window-chrome__lead { padding-left: 12px; }
+
+.window-chrome__arrows { display: inline-flex; gap: 10px; }
+.window-chrome__arrows button { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: #fff; background: rgba(255, 255, 255, .1); transition: transform .15s ease, background .15s ease; }
+.window-chrome__arrows button:hover:not(:disabled) { transform: scale(1.06); background: rgba(255, 255, 255, .18); }
+.window-chrome__arrows button:disabled { opacity: .45; cursor: default; }
+.window-chrome__arrows svg { width: 14px; height: 14px; fill: currentColor; }
+
+/* macOS: the sidebar box starts at 8px; its top 40px hold the window buttons and the arrows, and
+   the logo row is trimmed so there is no empty band under them. */
+html[data-chrome="mac"] .navigation { padding-top: 40px; }
+html[data-chrome] .navigation__logo { height: 44px; min-height: 0; }
+html[data-chrome="mac"] .dj { top: var(--chrome-line); }
+
+/* Windows: a 32px row along the top, the page under it; minimise, maximise and close at the right. */
+html[data-chrome="windows"] .window-chrome { height: 32px; }
+html[data-chrome="windows"] .app-container { height: calc(100vh - 32px); margin-top: 32px; }
+html[data-chrome="windows"] .dj { top: 32px; }
+.window-chrome__system { margin-left: auto; display: flex; height: 32px; }
+.window-chrome__system button { width: 46px; height: 32px; display: grid; place-items: center; color: rgba(255, 255, 255, .85); background: transparent; border-radius: 0; }
+.window-chrome__system button:hover { background: rgba(255, 255, 255, .1); color: #fff; }
+.window-chrome__system button.window-chrome__close:hover { background: #c42b1c; color: #fff; }
+.window-chrome__system svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; shape-rendering: crispEdges; }
+
+/* Persian (right to left): the sidebar moves to the right, but the macOS window buttons stay top
+   left, over the page. So there the page, not the sidebar, gives up the top row. */
+html[dir="rtl"][data-chrome="mac"] .navigation { padding-top: 0; }
+html[dir="rtl"][data-chrome="mac"] .app-container { height: calc(100vh - 48px); margin-top: 48px; }
+.window-chrome, .window-chrome__lead { direction: ltr; }

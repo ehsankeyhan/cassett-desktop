@@ -9,7 +9,6 @@ mod stretch;
 mod voice;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use decode::Track;
 use mixer::{Command, Meters, Mixer, Trash};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};

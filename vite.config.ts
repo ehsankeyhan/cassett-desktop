@@ -37,6 +37,7 @@ const REPLACED: Record<string, string> = {
   'lib/context/notificationContext.tsx': 'downloads/notifications.tsx',
   'components/dj/Deck.tsx': 'downloads/Deck.tsx',
   'components/dj/Browser.tsx': 'dj/Browser.tsx',
+  'components/navigation/Navigator.tsx': 'next/no-navigator.tsx',
 };
 const replacements = () => ({
   name: 'cassett-replacements',

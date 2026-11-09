@@ -12,12 +12,18 @@
   "app": {
     "windows": [
       {
-        "title": "Cassett DJ",
+        "title": "Cassett",
         "width": 1440,
         "height": 900,
         "minWidth": 1024,
         "minHeight": 640,
-        "backgroundColor": "#111214"
+        "backgroundColor": "#111214",
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": {
+          "x": 22,
+          "y": 30
+        }
       }
     ],
     "security": {
@@ -37,6 +43,18 @@
     "macOS": {
       "files": {
         "Resources/Assets.car": "icons/compiled/Assets.car"
+      }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZEMDE1NjVCQjZFM0VBQkIKUldTNzZ1TzJXMVlCL1lkMjRCQnM3eTNpR09KVTNrdTVFKzBtUGg4bzN5QzhEeWkrVmhaSUFLd3gK",
+      "endpoints": [
+        "https://host.cassett.app/downloads/desktop/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }

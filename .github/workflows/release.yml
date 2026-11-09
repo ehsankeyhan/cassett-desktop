@@ -3,11 +3,16 @@
 #   downloads/desktop/applesilicon.dmg
 #   downloads/desktop/appleintel.dmg
 #   downloads/desktop/windows.exe
+# plus what the in-app updater reads: latest.json and the signed update bundles beside it
+# (applesilicon.app.tar.gz, appleintel.app.tar.gz, windows.exe, each with a .sig).
 #
 # Run it from the Actions tab (Run workflow). It needs these repository secrets:
 #   WEB_REPO_TOKEN        read access to ehsankeyhan/cassett-iran (the console is the web app's code)
 #   S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, S3_BUCKET_NAME, S3_ENDPOINT, S3_REGION
 #   ARVAN_CDN_API_KEY     to purge the CDN's copies after the upload (ARVAN_CDN_DOMAIN, default cassett.app)
+#   TAURI_SIGNING_PRIVATE_KEY  the updater key (~/.tauri/cassett-updater.key); its password, if any, in
+#                              TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+# After a release, add the version to the AppUpdate table (platform "desktop") so apps offer it.
 # and optionally the variable WEB_REF (the cassett-iran branch to build against).
 
 name: Desktop release
@@ -15,6 +20,9 @@ name: Desktop release
 on:
   workflow_dispatch:
     inputs:
+      version:
+        description: Version to release (e.g. 0.2.0); must be higher than the last one
+        required: true
       web_ref:
         description: cassett-iran branch or commit to build with
         required: false
@@ -25,7 +33,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  WEB_REF: ${{ inputs.web_ref || vars.WEB_REF || 'codex/web-live-automix' }}
+  WEB_REF: ${{ inputs.web_ref || vars.WEB_REF || 'main' }}
+  VERSION: ${{ inputs.version }}
 
 jobs:
   build:
@@ -127,27 +136,38 @@ jobs:
           Copy-Item "$work/dml/bin/x64-win/DirectML.dll" $out
           Get-ChildItem $out
 
+      - name: Set version
+        working-directory: cassett-desktop
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must look like 1.2.3"; exit 1; }
+          node -e 'const f="src-tauri/tauri.conf.json",fs=require("fs"),c=JSON.parse(fs.readFileSync(f));c.version=process.env.VERSION;fs.writeFileSync(f,JSON.stringify(c,null,2))'
+          perl -0pi -e 's/^version = "[^"]*"/version = "$ENV{VERSION}"/m' src-tauri/Cargo.toml
+
       - name: Build
         working-directory: cassett-desktop
         env:
           NODE_ENV: production
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           args=(--target "${{ matrix.target }}" --bundles "${{ matrix.bundle }}")
           if [ -n "${{ matrix.config }}" ]; then args+=(--config "${{ matrix.config }}"); fi
           npx tauri build "${args[@]}"
 
-      # A plain DMG with the app and an Applications shortcut, made with hdiutil directly (Tauri's
-      # own DMG script drives Finder, which is unreliable on build machines).
+      # The installer window: dark artwork, the app on the left, an arrow to Applications on the
+      # right. dmgbuild writes the layout itself (no Finder scripting, which is flaky on CI).
       - name: Make DMG
         if: runner.os == 'macOS'
         working-directory: cassett-desktop
         run: |
+          python3 -m pip install --quiet --break-system-packages dmgbuild || python3 -m pip install --quiet dmgbuild
           app="src-tauri/target/${{ matrix.target }}/release/bundle/macos/Cassett.app"
-          stage=$(mktemp -d)
-          cp -R "$app" "$stage/"
-          ln -s /Applications "$stage/Applications"
-          hdiutil create -volname Cassett -srcfolder "$stage" -ov -format UDZO "$RUNNER_TEMP/${{ matrix.artifact }}"
+          python3 -m dmgbuild -s tools/dmg-settings.py -D app="$app" "Cassett" "$RUNNER_TEMP/${{ matrix.artifact }}"
           ls -lh "$RUNNER_TEMP/${{ matrix.artifact }}"
+          # The signed bundle the in-app updater installs.
+          base="${{ matrix.artifact }}"; base="${base%.dmg}"
+          cp "src-tauri/target/${{ matrix.target }}/release/bundle/macos/Cassett.app.tar.gz" "$RUNNER_TEMP/$base.app.tar.gz"
+          cp "src-tauri/target/${{ matrix.target }}/release/bundle/macos/Cassett.app.tar.gz.sig" "$RUNNER_TEMP/$base.app.tar.gz.sig"
 
       - name: Collect installer (Windows)
         if: runner.os == 'Windows'
@@ -155,12 +175,16 @@ jobs:
         run: |
           exe=$(ls src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe | head -1)
           cp "$exe" "$RUNNER_TEMP/${{ matrix.artifact }}"
+          cp "$exe.sig" "$RUNNER_TEMP/${{ matrix.artifact }}.sig"
           ls -lh "$RUNNER_TEMP/${{ matrix.artifact }}"
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: ${{ runner.temp }}/${{ matrix.artifact }}
+          path: |
+            ${{ runner.temp }}/${{ matrix.artifact }}
+            ${{ runner.temp }}/*.sig
+            ${{ runner.temp }}/*.app.tar.gz
           retention-days: 7
           compression-level: 0
 
@@ -191,6 +215,8 @@ jobs:
             case "$name" in
               *.dmg) type=application/x-apple-diskimage ;;
               *.exe) type=application/vnd.microsoft.portable-executable ;;
+              *.tar.gz) type=application/gzip ;;
+              *.sig) type=text/plain ;;
               *) continue ;;
             esac
             # Same name every release, so caches must check back; the bucket keeps old versions.
@@ -200,6 +226,34 @@ jobs:
             echo "uploaded downloads/desktop/$name"
             echo "https://host.cassett.app/downloads/desktop/$name" >> uploaded.txt
           done
+
+      # The updater's manifest: this version, and each platform's signed bundle with its signature.
+      # Written last, so apps never see a version whose files are not up yet.
+      - name: Publish update manifest
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ secrets.S3_REGION }}
+          BUCKET: ${{ secrets.S3_BUCKET_NAME }}
+          ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+        run: |
+          set -euo pipefail
+          base=https://host.cassett.app/downloads/desktop
+          platforms='{}'
+          add() { # platform, file
+            [ -f "installers/$2.sig" ] || { echo "no $2, $1 left out"; return; }
+            platforms=$(jq -c --arg p "$1" --arg url "$base/$2" --rawfile sig "installers/$2.sig" '. + {($p): {url: $url, signature: $sig}}' <<<"$platforms")
+          }
+          add darwin-aarch64 applesilicon.app.tar.gz
+          add darwin-x86_64 appleintel.app.tar.gz
+          add windows-x86_64 windows.exe
+          [ "$platforms" != '{}' ] || { echo "nothing built, no manifest"; exit 0; }
+          jq -n --arg v "$VERSION" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson p "$platforms" \
+            '{version: $v, pub_date: $date, notes: "", platforms: $p}' > latest.json
+          cat latest.json | jq '{version, platforms: (.platforms | keys)}'
+          aws s3 cp latest.json "s3://$BUCKET/downloads/desktop/latest.json" --endpoint-url "$ENDPOINT" \
+            --acl public-read --content-type application/json --cache-control "no-cache"
+          echo "$base/latest.json" >> uploaded.txt
 
       # The CDN in front of host.cassett.app still holds the old installers under the same names:
       # purge just these files, as the web app purges its own (server/storage/purgeTrackAudioCdn.ts).

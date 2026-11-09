@@ -8,6 +8,8 @@ import { installCookieJar } from './next/cookie';
 import { PROFILE_NAV } from '@/lib/profile/navigation';
 import { profileMessages } from '@/lib/i18n/messages/profile';
 import App from './App';
+import MenuBridge from './menu-bridge';
+import WindowChrome from './window-chrome';
 import { startInbox } from './downloads/inbox';
 import { installDesktopMidi } from './desktop-midi';
 import { installDesktopNet } from './desktop-net';
@@ -40,6 +42,8 @@ document.documentElement.dir = directionOf(locale);
 createRoot(document.getElementById('root')!).render(
   <AppProviders locale={locale}>
     <App />
+    <MenuBridge />
+    <WindowChrome />
     <ConnectivityGuard />
   </AppProviders>,
 );

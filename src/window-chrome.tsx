@@ -1,0 +1,94 @@
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
+import { useLocale } from '@/lib/i18n';
+import './window-chrome.css';
+
+/**
+ * The window's own top bar, as Spotify draws it: no system title bar on either system. On macOS
+ * the red, yellow and green buttons sit inside the sidebar's box with Back and Forward beside them;
+ * on Windows Back and Forward sit there too, and minimise, maximise and close go top right.
+ * The strip across the top drags the window.
+ */
+const MAC = /Mac/.test(navigator.userAgent);
+document.documentElement.dataset.chrome = MAC ? 'mac' : 'windows';
+
+/** Where we are in this window's history, so Back and Forward know when there is nowhere to go. */
+let at = 0, furthest = 0;
+const listeners = new Set<() => void>();
+const changed = () => listeners.forEach(fn => fn());
+{
+  const stamp = (state: unknown, i: number) => ({ ...(state && typeof state === 'object' ? state : {}), __chrome: i });
+  const push = history.pushState.bind(history), replace = history.replaceState.bind(history);
+  history.pushState = (state, title, url) => { at += 1; furthest = at; push(stamp(state, at), title, url); changed(); };
+  history.replaceState = (state, title, url) => { replace(stamp(state, at), title, url); };
+  replace(stamp(history.state, 0), '');
+  window.addEventListener('popstate', event => {
+    const i = (event.state as { __chrome?: number } | null)?.__chrome;
+    if (typeof i === 'number') at = i;
+    changed();
+  });
+}
+const useHistory = () => useSyncExternalStore(fn => { listeners.add(fn); return () => { listeners.delete(fn); }; }, () => `${at}:${furthest}`);
+
+// Spotify's own chevrons, as the page header drew them.
+const BACK = 'M11.03.47a.75.75 0 0 1 0 1.06L4.56 8l6.47 6.47a.75.75 0 1 1-1.06 1.06L2.44 8 9.97.47a.75.75 0 0 1 1.06 0z';
+const FORWARD = 'M4.97.47a.75.75 0 0 0 0 1.06L11.44 8l-6.47 6.47a.75.75 0 1 0 1.06 1.06L13.56 8 6.03.47a.75.75 0 0 0-1.06 0z';
+
+function Arrows() {
+  useHistory();
+  const fa = useLocale() === 'fa';
+  return (
+    <span className="window-chrome__arrows" dir="ltr">
+      <button type="button" disabled={at <= 0} aria-label={fa ? 'برگشت' : 'Go back'} title={fa ? 'برگشت' : 'Go back'} onClick={() => history.back()}>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d={BACK} /></svg>
+      </button>
+      <button type="button" disabled={at >= furthest} aria-label={fa ? 'جلو' : 'Go forward'} title={fa ? 'جلو' : 'Go forward'} onClick={() => history.forward()}>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d={FORWARD} /></svg>
+      </button>
+    </span>
+  );
+}
+
+function WindowsButtons() {
+  const win = getCurrentWindow();
+  const [maximized, setMaximized] = useState(false);
+  useEffect(() => {
+    const read = () => void win.isMaximized().then(setMaximized).catch(() => undefined);
+    read();
+    const stop = win.onResized(read);
+    return () => { void stop.then(off => off()); };
+  }, [win]);
+  return (
+    <span className="window-chrome__system">
+      <button type="button" aria-label="Minimize" onClick={() => void win.minimize()}>
+        <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5h10" /></svg>
+      </button>
+      <button type="button" aria-label={maximized ? 'Restore' : 'Maximize'} onClick={() => void win.toggleMaximize()}>
+        <svg viewBox="0 0 10 10" aria-hidden="true">{maximized
+          ? <path d="M2.5 2.5V.5h7v7h-2M.5 2.5h7v7h-7z" />
+          : <path d="M.5.5h9v9h-9z" />}</svg>
+      </button>
+      <button type="button" className="window-chrome__close" aria-label="Close" onClick={() => void win.close()}>
+        <svg viewBox="0 0 10 10" aria-hidden="true"><path d="m0 0 10 10M10 0 0 10" /></svg>
+      </button>
+    </span>
+  );
+}
+
+export default function WindowChrome() {
+  // Straight into <body>, above every wrapper the app's providers draw (some make their own layer).
+  return createPortal(
+    <>
+      {/* A thin strip along the whole top for dragging the window (and, on Windows, its buttons). */}
+      <div className="window-chrome" data-tauri-drag-region>
+        {!MAC && <WindowsButtons />}
+      </div>
+      {/* Top left, on the line of the macOS window buttons: Back and Forward. */}
+      <div className="window-chrome__lead" data-tauri-drag-region dir="ltr">
+        <Arrows />
+      </div>
+    </>,
+    document.body,
+  );
+}

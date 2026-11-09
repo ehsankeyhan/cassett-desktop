@@ -1,5 +1,35 @@
 {
   "bundle": {
-    "resources": { "resources/windows/onnxruntime.dll": "onnxruntime.dll", "resources/windows/DirectML.dll": "DirectML.dll" }
+    "resources": {
+      "resources/windows/onnxruntime.dll": "onnxruntime.dll",
+      "resources/windows/DirectML.dll": "DirectML.dll"
+    },
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "headerImage": "installer/nsis-header.bmp",
+        "sidebarImage": "installer/nsis-sidebar.bmp",
+        "installMode": "currentUser",
+        "languages": [
+          "English",
+          "Persian"
+        ],
+        "displayLanguageSelector": true,
+        "startMenuFolder": "Cassett"
+      }
+    }
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Cassett",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1024,
+        "minHeight": 640,
+        "backgroundColor": "#111214",
+        "decorations": false
+      }
+    ]
   }
 }

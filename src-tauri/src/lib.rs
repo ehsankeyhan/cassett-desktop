@@ -1,5 +1,7 @@
 mod analysis;
 pub mod background;
+mod menu;
+mod update;
 pub mod key;
 pub mod vocals;
 mod api_proxy;
@@ -87,10 +89,21 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(downloads::Downloads::default())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .menu(|app| menu::build(app, "en"))
+        .on_menu_event(|app, event| menu::on_event(app, event.id().as_ref()))
         .setup(|app| {
             background::init_pool();
             tauri::Manager::manage(app, library::Library::open(app.handle())?);
             downloads::start(app.handle());
+            // A quiet look for a new version once the window is up; the self-test runs without one.
+            if std::env::var_os("CASSETT_SELFTEST").is_none() {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+                    update::check(handle, false);
+                });
+            }
             Ok(())
         })
         // Closing the window keeps the app, and its downloads, running; Cmd-Q quits.
@@ -150,6 +163,8 @@ pub fn run() {
             app_log,
             selftest_report,
             selftest_log,
+            menu::menu_language,
+            update::update_check,
         ])
         .build(tauri::generate_context!())
         .expect("build app")
@@ -162,6 +177,8 @@ pub fn run() {
                     let _ = window.set_focus();
                 }
             }
+            // An update downloaded but put off goes in as the app quits.
+            if let tauri::RunEvent::Exit = event { update::install_pending_on_exit(); }
             #[cfg(not(target_os = "macos"))]
             let _ = (app, event);
         });
