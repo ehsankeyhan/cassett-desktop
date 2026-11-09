@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import react from '@vitejs/plugin-react';
 import { createRequire } from 'node:module';
-import { defineConfig } from 'vite';
+import { defineConfig, normalizePath } from 'vite';
 
 /**
  * The console is the web app's own code, not a copy: `@` points at the cassett-iran checkout
@@ -11,6 +11,8 @@ import { defineConfig } from 'vite';
 const web = resolve(__dirname, '../cassett-iran');
 const fromWeb = createRequire(`${web}/package.json`);
 const shim = (file: string) => resolve(__dirname, 'src', file);
+/** Module ids as Vite writes them: forward slashes on every system, Windows included. */
+const webId = (file: string) => normalizePath(`${web}/${file}`);
 
 /** `import Icon from './x.svg'` is a React component, as Next's SVGR setup makes it in the web app. */
 const svgComponents = () => ({
@@ -40,24 +42,24 @@ const replacements = () => ({
   name: 'cassett-replacements',
   enforce: 'pre' as const,
   async resolveId(this: { resolve: (s: string, i?: string, o?: object) => Promise<{ id: string } | null> }, source: string, importer: string | undefined, options: object) {
-    if (source.endsWith('?original') || importer?.includes('src/downloads/hooks')) return null;
+    if (source.endsWith('?original') || (importer && normalizePath(importer).includes('src/downloads/hooks'))) return null;
     const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
     if (!resolved) return null;
     for (const [file, target] of Object.entries(REPLACED)) {
-      if (resolved.id === `${web}/${file}`) return shim(target);
+      if (normalizePath(resolved.id) === webId(file)) return shim(target);
     }
     return null;
   },
   /* The player's worker fetches on its own, outside the page's route to the API. */
   transform(code: string, id: string) {
     // The downloaded tick beside the artist on every row.
-    if (id === `${web}/components/track/Title.tsx`) {
+    if (normalizePath(id) === webId('components/track/Title.tsx')) {
       return `import DownloadMark from ${JSON.stringify(shim('downloads/DownloadMark.tsx'))};\n${code.replace(
         'return <ArtistLink data={data} linkProps={linkProps} />;',
         'return <><DownloadMark id={data?.id ?? data?.trackId} /><ArtistLink data={data} linkProps={linkProps} /></>;',
       )}`;
     }
-    return /lib\/workers\/db-(mobile-)?worker\.ts/.test(id) ? `import ${JSON.stringify(shim('worker-net.ts'))};\n${code}` : null;
+    return /lib\/workers\/db-(mobile-)?worker\.ts/.test(normalizePath(id)) ? `import ${JSON.stringify(shim('worker-net.ts'))};\n${code}` : null;
   },
 });
 
