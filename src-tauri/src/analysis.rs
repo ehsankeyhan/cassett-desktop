@@ -242,7 +242,31 @@ fn tempo(beats: &[f32]) -> Option<f64> {
     let mut gaps: Vec<f32> = beats.windows(2).map(|w| w[1] - w[0]).filter(|g| (0.2..2.0).contains(g)).collect();
     if gaps.len() < 8 { return None; }
     gaps.sort_by(|a, b| a.total_cmp(b));
-    let mut bpm = 60.0 / gaps[gaps.len() / 2] as f64;
+    let gap = gaps[gaps.len() / 2] as f64;
+    // Beat This marks beats on a 20 ms grid, so one gap is coarse (125 or 130.4, never 128). A
+    // line through every beat against its beat number averages that out over the whole song,
+    // and numbering by the median gap keeps a missed or doubled beat from bending it.
+    // Each beat's number counts on from the one before (a gap of two means a beat was missed), so
+    // the small error of the median gap never adds up along the song.
+    let mut points: Vec<(f64, f64)> = Vec::with_capacity(beats.len());
+    let mut k = 0.0;
+    for (i, &t) in beats.iter().enumerate() {
+        if i > 0 { k += ((t - beats[i - 1]) as f64 / gap).round().max(1.0); }
+        points.push((k, t as f64));
+    }
+    // Least squares: seconds per beat, and where beat 0 falls.
+    let fit = |pts: &[(f64, f64)]| -> Option<(f64, f64)> {
+        let n = pts.len() as f64;
+        let (mk, mt) = (pts.iter().map(|p| p.0).sum::<f64>() / n, pts.iter().map(|p| p.1).sum::<f64>() / n);
+        let (num, den) = pts.iter().fold((0.0, 0.0), |(a, b), p| (a + (p.0 - mk) * (p.1 - mt), b + (p.0 - mk).powi(2)));
+        (den > 0.0).then(|| (num / den, mt - num / den * mk))
+    };
+    let (slope, origin) = fit(&points)?;
+    // Once more without the beats that sit far off that line (a fill, a break).
+    let close: Vec<(f64, f64)> = points.iter().copied().filter(|p| (p.1 - (origin + slope * p.0)).abs() < gap * 0.25).collect();
+    let period = if close.len() >= 8 { fit(&close).map_or(slope, |f| f.0) } else { slope };
+    if !(period > 0.0) { return None; }
+    let mut bpm = 60.0 / period;
     while bpm < 70.0 { bpm *= 2.0; }
     while bpm > 180.0 { bpm /= 2.0; }
     Some((bpm * 100.0).round() / 100.0)
@@ -281,6 +305,9 @@ mod tests {
         let beats: Vec<f32> = (0..40).map(|i| i as f32 * 0.25).collect(); // 240 BPM counted in halves
         assert_eq!(tempo(&beats), Some(120.0));
         assert_eq!(tempo(&beats[..5]), None);
+        // 128 BPM marked on Beat This's 20 ms grid: one gap says 125 or 130.4, the line says 128.
+        let grid: Vec<f32> = (0..200).map(|i| ((i as f64 * 60.0 / 128.0 / 0.02).round() * 0.02) as f32).collect();
+        assert_eq!(tempo(&grid), Some(128.0));
     }
 
     #[test]

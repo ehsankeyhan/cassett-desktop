@@ -101,7 +101,7 @@ cut("  /** The engine calls this once the worklet module has loaded. */", "  dis
   }
 
 """)
-cut("      const [bytes, analysis] = await Promise.all", "      const features = analysis?.features", """      const [loaded, analysis] = await Promise.all([this.download(track), this.fetchAnalysis(track, token)]);
+cut("      const [bytes, analysis] = await Promise.all", "      const durationMs = decoded.duration * 1000;", """      const [loaded, analysis] = await Promise.all([this.download(track), this.fetchAnalysis(track, token)]);
       // Null: a newer load took over.
       if (token.signal.aborted || !loaded) return;
       const peaks: Peaks = { low: Uint8Array.from(loaded.peaks.low), mid: Uint8Array.from(loaded.peaks.mid), high: Uint8Array.from(loaded.peaks.high), seconds: loaded.duration };

@@ -99,3 +99,8 @@ body[data-dragging], body[data-dragging] * { cursor: grabbing !important; user-s
 /* In the queue, removing is always one visible click away. */
 .dj-browser__list[data-queue-drop] .dj-row-queue { opacity: .7; }
 .dj-browser__list[data-queue-drop] .dj-row-queue:hover { opacity: 1; color: #ff6b6b; }
+
+/* Analyse beside Sync and Master. */
+.dj-analyse { min-width: 58px; }
+.dj-analyse[data-done] { color: var(--dj-a); }
+.dj-analyse[data-running] { color: var(--dj-text); opacity: 1; font-variant-numeric: tabular-nums; }

@@ -8,7 +8,7 @@ import { useKnown } from '../dj/library';
  * Stems on a deck: one button to separate, a thin progress bar while it works, then the four
  * parts to mute or turn down, as in VirtualDJ. Folds away like the console's own sections.
  */
-type Event = { deck: number; status: 'downloading' | 'preparing' | 'working' | 'ready' | 'failed'; progress: number; seconds?: number | null; message: string | null };
+type Event = { deck: number; track?: string | null; status: 'downloading' | 'preparing' | 'working' | 'ready' | 'failed'; progress: number; seconds?: number | null; message: string | null };
 
 const PARTS = ['vocals', 'drums', 'bass', 'other'] as const;
 const WORDS = {
@@ -40,9 +40,14 @@ export default function StemPanel({ deck, hasTrack, trackId, title }: { deck: nu
 
   useEffect(() => { void invoke('stems_warm').catch(() => undefined); }, []);
   useEffect(() => {
-    const stop = listen<Event>('stems', event => { if (event.payload.deck === deck) setRun(event.payload); });
+    // Only this deck's work, and only for the song on it now: a song changed mid-separation keeps
+    // working in the background (and is saved for later) without showing here.
+    const stop = listen<Event>('stems', event => {
+      const p = event.payload;
+      if (p.deck === deck && (!p.track || !trackId || p.track === trackId)) setRun(p);
+    });
     return () => { void stop.then(off => off()); };
-  }, [deck]);
+  }, [deck, trackId]);
   // Both decks fold and unfold together, and remember it.
   useEffect(() => {
     const sync = () => setShut(readShut());

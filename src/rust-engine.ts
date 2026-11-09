@@ -47,6 +47,9 @@ export type DeckState = {
   beatsMs: number[];
   downbeatsMs: number[];
   vocals: Region[] | null;
+  /** Integrated loudness from the analysis, and the trim AutoGain adds to bring it to -14 LUFS. */
+  lufs: number | null;
+  autoGainDb: number;
   startMs: number;
   endMs: number;
   peaks: Peaks | null;
@@ -82,7 +85,7 @@ export type DeckState = {
 
 const blank = (keyLock: boolean): DeckState => ({
   track: null, status: 'empty', progress: 0, playing: false, duration: 0, tempo: 0, tempoRange: DEFAULT_DJ_SETTINGS.tempoRange, keyLock, synced: false,
-  bpm: null, listedBpm: null, estimated: false, camelot: null, standardKey: null, beatsMs: [], downbeatsMs: [], vocals: null,
+  bpm: null, listedBpm: null, lufs: null, autoGainDb: 0, estimated: false, camelot: null, standardKey: null, beatsMs: [], downbeatsMs: [], vocals: null,
   startMs: 0, endMs: 0, peaks: null, cue: 0, hotCues: Array(8).fill(null), loop: null, gain: 0,
   eq: { high: 0, mid: 0, low: 0 }, filter: 0, volume: .85, effect: null, effectAmount: .5, effectX: .5, padMode: 'cues', vinyl: true, slip: false, quant: true, sampleBeat: true, sampleLoop: false, fxBeat: true, loopIn: null, tapped: false, pfl: false, loopSize: 4,
 });
@@ -326,26 +329,10 @@ export class DjDeck extends Emitter {
       const peaks: Peaks = { low: Uint8Array.from(loaded.peaks.low), mid: Uint8Array.from(loaded.peaks.mid), high: Uint8Array.from(loaded.peaks.high), seconds: loaded.duration };
       this.send({ type: 'attach', seq: this.place(0) });
       this.writeRate();
-      const features = analysis?.features ?? track.features ?? null;
       const durationMs = loaded.duration * 1000;
-      const grid = reconcileGrid(analysis?.beatsMs ?? [], analysis?.downbeatsMs ?? [],
-        (analysis?.beatsMs?.length ?? 0) > 8 ? estimateGridBpm(analysis.beatsMs) : null, features?.bpm);
-      let beatsMs: number[] = grid.beatsMs;
-      let bpm = grid.bpm;
-      let estimated = false;
-      if (beatsMs.length < 8) {
-        const guess = estimateBeat(peaks.low);
-        if (guess) { beatsMs = constantGrid(bpm ?? guess.bpm, guess.firstMs, durationMs); bpm = bpm ?? guess.bpm; estimated = !features?.bpm; }
-      }
-      const key = trackKey(features);
-      const lufs = features?.integratedLufs;
-      this.autoGainDb = typeof lufs === 'number' ? clamp(-14 - lufs, -9, 6) : 0;
-      this.patch({ status: 'ready', progress: 1, duration: loaded.duration, peaks, bpm, estimated, beatsMs,
-        downbeatsMs: grid.downbeatsMs.length ? grid.downbeatsMs : beatsMs.filter((_, i) => i % 4 === 0),
-        listedBpm: features?.bpm ?? null,
-        vocals: analysis?.vocalRegions ?? null, camelot: key?.label ?? null, standardKey: key?.standardLabel ?? null,
-        startMs: analysis?.audioStartMs ?? 0, endMs: analysis?.audioEndMs || durationMs,
-        cue: beatsMs.length ? beatsMs[0] / 1000 : 0 });
+      const read = this.readAnalysis(analysis, track, durationMs, peaks);
+      this.patch({ status: 'ready', progress: 1, duration: loaded.duration, peaks, ...read,
+        cue: read.beatsMs.length ? read.beatsMs[0] / 1000 : 0 });
       this.seek(this.state.cue);
       this.applyMix();
       this.onLoaded();
@@ -353,6 +340,41 @@ export class DjDeck extends Emitter {
     } catch (error) {
       if (!token.signal.aborted) { console.error('[dj] load failed', error); this.patch({ status: 'error' }); }
     }
+  }
+
+  /** Grid, tempo, key, vocals, span and loudness from an analysis (or a guess from the audio). */
+  private readAnalysis(analysis: any, track: DjTrack, durationMs: number, peaks: Peaks) {
+    const features = analysis?.features ?? track.features ?? null;
+    const grid = reconcileGrid(analysis?.beatsMs ?? [], analysis?.downbeatsMs ?? [],
+      (analysis?.beatsMs?.length ?? 0) > 8 ? estimateGridBpm(analysis.beatsMs) : null, features?.bpm);
+    let beatsMs: number[] = grid.beatsMs;
+    let bpm = grid.bpm;
+    let estimated = false;
+    if (beatsMs.length < 8) {
+      const guess = estimateBeat(peaks.low);
+      if (guess) { beatsMs = constantGrid(bpm ?? guess.bpm, guess.firstMs, durationMs); bpm = bpm ?? guess.bpm; estimated = !features?.bpm; }
+    }
+    const key = trackKey(features);
+    const lufs = typeof features?.integratedLufs === 'number' ? features.integratedLufs as number : null;
+    this.autoGainDb = lufs != null ? clamp(-14 - lufs, -9, 6) : 0;
+    return { bpm, estimated, beatsMs,
+      downbeatsMs: grid.downbeatsMs.length ? grid.downbeatsMs : beatsMs.filter((_, i) => i % 4 === 0),
+      listedBpm: features?.bpm ?? null, lufs, autoGainDb: this.autoGainDb,
+      vocals: analysis?.vocalRegions ?? null, camelot: key?.label ?? null, standardKey: key?.standardLabel ?? null,
+      startMs: analysis?.audioStartMs ?? 0, endMs: analysis?.audioEndMs || durationMs };
+  }
+
+  /**
+   * Reads the song's analysis again without reloading it: after it has been analysed while on the
+   * deck, the grid, key, vocals and loudness change under the music, which keeps playing.
+   */
+  async refreshAnalysis() {
+    const { track, status, peaks, duration } = this.state;
+    if (!track || status !== 'ready' || !peaks) return;
+    const analysis = await this.fetchAnalysis(track, new AbortController());
+    if (this.state.track?.id !== track.id || !analysis) return;
+    this.patch(this.readAnalysis(analysis, track, duration * 1000, peaks));
+    this.applyMix();
   }
 
   private download(track: DjTrack) {

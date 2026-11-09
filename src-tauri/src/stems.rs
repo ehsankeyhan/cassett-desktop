@@ -24,6 +24,8 @@ const STEM_FILES: [&str; 4] = ["vocals", "drums", "bass", "other"];
 #[derive(Serialize, Clone)]
 pub struct Event {
     deck: usize,
+    /// The song the work is for, so a deck that has moved on can ignore it.
+    track: Option<String>,
     model: &'static str,
     /// downloading, preparing, working, ready, failed
     status: &'static str,
@@ -255,11 +257,15 @@ pub fn stems_separate(app: AppHandle, state: State<AudioState>, deck: usize, mod
     let out = song_id.as_deref().and_then(|id| crate::library::stems_dir(&app, id)).unwrap_or_else(|| source.with_extension("htdemucs"));
     let engine = state.engine.clone();
     let run = RUNS[deck].fetch_add(1, SeqCst) + 1;
+    // Which load of this deck the stems are for: if another song is loaded meanwhile, the work
+    // still finishes and is kept for that song, but it is not put on the deck.
+    let load = state.loads[deck].load(SeqCst);
+    let still_here = { let app = app.clone(); move || app.state::<AudioState>().loads[deck].load(SeqCst) == load };
     std::thread::spawn(move || {
         step_aside();
         let began = std::time::Instant::now();
         let tell = |status: &'static str, progress: f32, message: Option<String>| {
-            let _ = app.emit("stems", Event { deck, model: "htdemucs", status, progress, seconds: Some(began.elapsed().as_secs_f32()), song_seconds: None, message, device: DEVICE.get().copied() });
+            let _ = app.emit("stems", Event { deck, track: song_id.clone(), model: "htdemucs", status, progress, seconds: Some(began.elapsed().as_secs_f32()), song_seconds: None, message, device: DEVICE.get().copied() });
         };
         let result: Result<Option<f32>, String> = (|| {
             if !STEM_FILES.iter().all(|name| out.join(format!("{name}.wav")).exists()) {
@@ -268,9 +274,10 @@ pub fn stems_separate(app: AppHandle, state: State<AudioState>, deck: usize, mod
                 let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let ticking = ready.clone();
                 let ticker_app = app.clone();
+                let ticker_song = song_id.clone();
                 std::thread::spawn(move || {
                     while !ticking.load(SeqCst) {
-                        let _ = ticker_app.emit("stems", Event { deck, model: "htdemucs", status: "preparing", progress: 0.0, seconds: Some(began.elapsed().as_secs_f32()), song_seconds: None, message: None, device: DEVICE.get().copied() });
+                        let _ = ticker_app.emit("stems", Event { deck, track: ticker_song.clone(), model: "htdemucs", status: "preparing", progress: 0.0, seconds: Some(began.elapsed().as_secs_f32()), song_seconds: None, message: None, device: DEVICE.get().copied() });
                         std::thread::sleep(std::time::Duration::from_secs(1));
                     }
                 });
@@ -289,16 +296,18 @@ pub fn stems_separate(app: AppHandle, state: State<AudioState>, deck: usize, mod
                 for (deck_slot, name) in STEM_FILES.iter().enumerate() {
                     write_wav(&out.join(format!("{name}.wav")), &stems[DECK_ORDER[deck_slot]]).map_err(|e| e.to_string())?;
                 }
-                attach(&engine, deck, &out)?;
                 if let Some(id) = &song_id { crate::library::remember_stems(&app, id, &out); }
+                if !still_here() { return Ok(None); }
+                attach(&engine, deck, &out)?;
                 return Ok(Some(song_seconds));
             }
-            attach(&engine, deck, &out)?;
             if let Some(id) = &song_id { crate::library::remember_stems(&app, id, &out); }
+            if !still_here() { return Ok(None); }
+            attach(&engine, deck, &out)?;
             Ok(Some(0.0))
         })();
         let seconds = Some(began.elapsed().as_secs_f32());
-        let event = |status, progress, song_seconds, message| Event { deck, model: "htdemucs", status, progress, seconds, song_seconds, message, device: DEVICE.get().copied() };
+        let event = |status, progress, song_seconds, message| Event { deck, track: song_id.clone(), model: "htdemucs", status, progress, seconds, song_seconds, message, device: DEVICE.get().copied() };
         let _ = match result {
             Ok(None) => Ok(()),
             Ok(Some(song)) if song == 0.0 => app.emit("stems", event("ready", 1.0, None, Some("cached".into()))),

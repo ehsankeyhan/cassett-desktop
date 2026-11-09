@@ -149,6 +149,9 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
     return () => off.forEach(stop => stop());
   }, [engine]);
   const masterKey = useSyncExternalStore(subscribeKey, () => engine.liveDeck()?.displayKey() ?? null, () => null);
+  // Which songs sit on the decks, so their rows light A or B.
+  const onDecks = useSyncExternalStore(subscribeKey, () => `${engine.decks[0].state.track?.id ?? ''}|${engine.decks[1].state.track?.id ?? ''}`, () => '|');
+  const [onA, onB] = onDecks.split('|');
   const relationOf = (track: DjTrack) => harmony(masterKey, trackKey(track.features)?.label);
   const scan = useScan(source.kind === 'folder' ? source.folder.id : null);
 
@@ -444,8 +447,8 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
                     } else if (target?.kind === 'queue') enqueue(track);
                   })}>
                   <span className="dj-table__load">
-                    <button type="button" onClick={() => onLoad(0, track)} aria-label={`Load ${track.name} on deck A`}>A</button>
-                    <button type="button" onClick={() => onLoad(1, track)} aria-label={`Load ${track.name} on deck B`}>B</button>
+                    <button type="button" data-loaded={track.id === onA || undefined} onClick={() => onLoad(0, track)} aria-label={`Load ${track.name} on deck A`}>A</button>
+                    <button type="button" data-loaded={track.id === onB || undefined} onClick={() => onLoad(1, track)} aria-label={`Load ${track.name} on deck B`}>B</button>
                   </span>
                   {local ? <span /> : <Star track={track} label={stars} />}
                   <span dir="auto" className="dj-table__name">
