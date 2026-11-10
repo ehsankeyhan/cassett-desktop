@@ -132,6 +132,15 @@ const audio = (message: Record<string, unknown>) => {
   outbox.push(message);
 };
 
+// Opening the outputs, listening for reports and letting go of them all run one after another, in
+// the order asked: a console that closes and another that opens straight after must not cross.
+let lane: Promise<unknown> = Promise.resolve();
+const inOrder = <T,>(call: () => Promise<T>) => {
+  const next = lane.then(call);
+  lane = next.catch(() => undefined);
+  return next;
+};
+
 export class DjDeck extends Emitter {
   state: DeckState;
   readonly meter = new PeakMeter();
@@ -768,7 +777,7 @@ export class DjEngine extends Emitter {
       this.masterMeter.peak = report.master_peak;
       report.decks.forEach((data, index) => this.decks[index].report(data));
     });
-    void invoke('audio_subscribe', { onReport });
+    void inOrder(() => invoke('audio_subscribe', { onReport }));
     for (const deck of this.decks) { deck.applySettings(settings); deck.setKeyLock(settings.keyLock); }
     this.applyFader();
     this.clock = setInterval(() => this.tick(), 20);
@@ -815,7 +824,7 @@ export class DjEngine extends Emitter {
   }
 
   private async applyOutputs(settings: DjSettings) {
-    await invoke('audio_set_devices', { master: settings.masterDevice, headset: settings.headsetDevice })
+    await inOrder(() => invoke('audio_set_devices', { master: settings.masterDevice, headset: settings.headsetDevice }))
       .catch(error => console.error('[dj] outputs', error));
   }
 
@@ -1004,5 +1013,7 @@ export class DjEngine extends Emitter {
   dispose() {
     clearInterval(this.clock);
     this.decks.forEach(deck => deck.dispose());
+    // The outputs close and the reports stop: away from the console the app makes no sound.
+    void inOrder(() => invoke('audio_release')).catch(() => undefined);
   }
 }

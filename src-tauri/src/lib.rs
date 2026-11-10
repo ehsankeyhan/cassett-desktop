@@ -115,6 +115,14 @@ pub fn run() {
                 }
             }
         })
+        // A page load replaces the console without telling it (its Back link, a reload): whatever
+        // it had playing, and its reports, would otherwise carry on with nothing to control them.
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                use tauri::Manager;
+                if let Some(audio) = webview.try_state::<commands::AudioState>() { commands::release(&audio); }
+            }
+        })
         .manage(midi::MidiState::default())
         .manage(commands::AudioState::new(audio::Engine::new(BUFFER_FRAMES)))
         .register_asynchronous_uri_scheme_protocol("cassett-api", |ctx, request, responder| {
@@ -131,6 +139,7 @@ pub fn run() {
             commands::audio_list_outputs,
             commands::audio_set_devices,
             commands::audio_subscribe,
+            commands::audio_release,
             commands::deck_load,
             commands::deck_cancel_load,
             commands::audio_status,

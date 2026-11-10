@@ -66,6 +66,15 @@ const audio = (message: Record<string, unknown>) => {
   outbox.push(message);
 };
 
+// Opening the outputs, listening for reports and letting go of them all run one after another, in
+// the order asked: a console that closes and another that opens straight after must not cross.
+let lane: Promise<unknown> = Promise.resolve();
+const inOrder = <T,>(call: () => Promise<T>) => {
+  const next = lane.then(call);
+  lane = next.catch(() => undefined);
+  return next;
+};
+
 """)
 cut("  readonly meter: AnalyserNode;", "  /** A deck effect that left the track", "  readonly meter = new PeakMeter();\n  readonly preMeter = new PeakMeter();\n  private fxBeatTimer: ReturnType<typeof setInterval> | null = null;\n")
 cut("  private node: AudioWorkletNode | null = null;", "  private clock = {", "")
@@ -176,7 +185,7 @@ cut("    this.wireMaster();\n", "    for (const deck of this.decks) { deck.apply
       this.masterMeter.peak = report.master_peak;
       report.decks.forEach((data, index) => this.decks[index].report(data));
     });
-    void invoke('audio_subscribe', { onReport });
+    void inOrder(() => invoke('audio_subscribe', { onReport }));
 """)
 cut("  private wireMaster() {", "  private patch(next: Partial<MasterState>) { this.state", "")
 cut("    const now = now();\n    this.decks[0].output", "  /** The A and B labels", """    audio({ type: 'output', deck: 0, gain: a });
@@ -197,7 +206,7 @@ cut("    const now = now();\n    this.headsetCue", "  private async applyOutputs
   }
 
 """)
-cut("    await setContextOutput(this.context", "  applySettings(settings: DjSettings) {\n    if (settings.masterDevice", """    await invoke('audio_set_devices', { master: settings.masterDevice, headset: settings.headsetDevice })
+cut("    await setContextOutput(this.context", "  applySettings(settings: DjSettings) {\n    if (settings.masterDevice", """    await inOrder(() => invoke('audio_set_devices', { master: settings.masterDevice, headset: settings.headsetDevice }))
       .catch(error => console.error('[dj] outputs', error));
   }
 
@@ -205,7 +214,9 @@ cut("    await setContextOutput(this.context", "  applySettings(settings: DjSett
 rep("      void this.applyOutputs(settings);\n      void this.headsetElement.play().catch(() => undefined);\n", "      void this.applyOutputs(settings);\n")
 rep("    if (limiterChanged) this.wireMaster();", "    if (limiterChanged) audio({ type: 'limiter', on: settings.limiter });")
 cut("    this.releaseAudio();\n", "    this.decks.forEach(deck => deck.dispose());", "")
-rep("    void this.context.close();\n", "")
+rep("    void this.context.close();\n", """    // The outputs close and the reports stop: away from the console the app makes no sound.
+    void inOrder(() => invoke('audio_release')).catch(() => undefined);
+""")
 rep("export type AutoMixState = {", "type AudioReport = { decks: { position: number; seq: number; ended_seq: number; peak: number; pre_peak: number }[]; master_peak: number };\n\nexport type AutoMixState = {")
 
 for leftover in ('this.context', 'AudioWorkletNode', 'createEffect', 'headsetElement', 'this.master.', 'this.limiter', 'cueSend.', 'this.ramp('):

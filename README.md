@@ -28,3 +28,5 @@ Downloads: `src-tauri/src/downloads.rs`, with `src/downloads/` replacing the web
 ## Licence warning
 
 Key lock uses Rubber Band, which is GPL or commercial. Buy the commercial licence before giving any build to anyone, testers included.
+
+ASIO (Windows) is built from Steinberg's ASIO SDK, which is GPLv3 or Steinberg's own licence: sign Steinberg's ASIO licensing agreement before giving a Windows build to anyone.

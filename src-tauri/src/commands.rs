@@ -13,11 +13,13 @@ pub struct AudioState {
     pub loads: [AtomicU64; 2],
     /// The file each deck's song came from, for stem separation.
     pub sources: Mutex<[Option<std::path::PathBuf>; 2]>,
+    /// The newest page listening for reports: an older one's sender stops.
+    pub reports: Arc<AtomicU64>,
 }
 
 impl AudioState {
     pub fn new(engine: Engine) -> Self {
-        Self { engine: Arc::new(Mutex::new(engine)), loads: Default::default(), sources: Mutex::default() }
+        Self { engine: Arc::new(Mutex::new(engine)), loads: Default::default(), sources: Mutex::default(), reports: Arc::default() }
     }
 }
 
@@ -154,14 +156,19 @@ pub struct Report {
     master_peak: f32,
 }
 
-/// Positions and meters, sent as long as the page listens.
+/// Positions and meters, sent until the console goes (`release`) or another one listens. Sending
+/// never fails once a page has been replaced, so the sender cannot wait for that to stop: each
+/// visit to the console used to leave one more of these running for good.
 #[tauri::command]
 pub fn audio_subscribe(state: State<AudioState>, on_report: Channel<Report>) -> Result<(), String> {
     let meters = state.engine.lock().map_err(|e| e.to_string())?.meters();
+    let newest = state.reports.clone();
+    let mine = newest.fetch_add(1, SeqCst) + 1;
     std::thread::spawn(move || {
         let take = |slot: &std::sync::atomic::AtomicU32| f32::from_bits(slot.swap(0, Relaxed));
         loop {
             std::thread::sleep(REPORT_EVERY);
+            if newest.load(SeqCst) != mine { break; }
             let deck = |d: usize| {
                 let m = &meters.decks[d];
                 DeckReport { position: f64::from_bits(m.position.load(Relaxed)), seq: m.seq.load(Relaxed), ended_seq: m.ended_seq.load(Relaxed), peak: take(&m.peak), pre_peak: take(&m.pre_peak) }
@@ -170,6 +177,20 @@ pub fn audio_subscribe(state: State<AudioState>, on_report: Channel<Report>) -> 
             if on_report.send(report).is_err() { break; }
         }
     });
+    Ok(())
+}
+
+/// The console has gone (it was closed, or the window loaded another page): reports stop, loads
+/// in progress give up, the outputs close and the decks free their songs.
+pub fn release(state: &AudioState) {
+    state.reports.fetch_add(1, SeqCst);
+    for load in &state.loads { load.fetch_add(1, SeqCst); }
+    if let Ok(mut engine) = state.engine.lock() { engine.release(); }
+}
+
+#[tauri::command]
+pub async fn audio_release(state: State<'_, AudioState>) -> Result<(), String> {
+    release(&state);
     Ok(())
 }
 

@@ -179,6 +179,18 @@ impl Mixer {
         }
     }
 
+    /// Not realtime: call with the stream stopped, when the console has gone. What it last asked
+    /// for is taken in (levels and settings stay), then both decks let go of their songs and stems.
+    pub fn unload_all(&mut self) {
+        self.apply();
+        for deck in &mut self.decks {
+            drop(deck.voice.unload());
+            deck.fx = None;
+            deck.fading = None;
+        }
+        self.hits = [None; SAMPLE_VOICES];
+    }
+
     fn retire(&mut self, (track, stems): (Option<Arc<Pcm>>, Option<[Arc<Pcm>; STEMS]>)) {
         if let Some(track) = track { self.throw(Trash::Track(track)); }
         if let Some(stems) = stems { self.throw(Trash::Stems(stems)); }
@@ -507,6 +519,22 @@ mod tests {
         tx.push(Command::StemGains(0, [0.0, 1.0, 1.0, 1.0])).ok();
         let (master, _) = run(&mut mixer, 2.0);
         assert!((hz(&master) - 1000.0).abs() < 15.0, "vocals off leaves the 1 kHz stem: {}", hz(&master));
+    }
+
+    #[test]
+    fn a_console_that_has_gone_leaves_silence_and_no_songs() {
+        let (mut mixer, mut tx, meters, _t) = rig();
+        start(&mut tx, 0, sine(440.0, RATE, 10.0), 1.0, false);
+        run(&mut mixer, 0.5);
+        // Asked for but not yet taken in: it must not start playing when the outputs reopen.
+        start(&mut tx, 1, sine(300.0, RATE, 10.0), 1.0, false);
+        mixer.unload_all();
+        let (master, _) = run(&mut mixer, 0.5);
+        // The filters ring out for a moment; after that there is nothing.
+        let tail = &master[master.len() / 2..];
+        assert!(rms(tail) < 1e-5, "{}", rms(tail));
+        assert!(mixer.decks.iter().all(|deck| deck.voice.track.is_none()));
+        assert!(!meters.decks[0].playing.load(Relaxed) && !meters.decks[1].playing.load(Relaxed));
     }
 
     #[test]

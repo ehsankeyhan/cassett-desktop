@@ -23,11 +23,39 @@ pub struct OutputDevice {
     pub sample_rate: u32,
 }
 
+/// Hosts other than the system's own (ASIO on Windows) are listed once: finding their devices
+/// loads each driver for a moment, which must not happen again while one of them is playing.
+static OTHER_HOSTS: Mutex<Option<Vec<OutputDevice>>> = Mutex::new(None);
+
+fn other_hosts() -> Vec<OutputDevice> {
+    let Ok(mut known) = OTHER_HOSTS.lock() else { return Vec::new() };
+    known.get_or_insert_with(|| {
+        let own = cpal::default_host().id();
+        cpal::available_hosts().into_iter().filter(|id| *id != own).filter_map(|id| cpal::host_from_id(id).ok().map(|host| (id, host)))
+            .flat_map(|(host_id, host)| {
+                host.output_devices().map(|devices| devices.filter_map(|device| {
+                    let id = device.id().ok()?;
+                    let name = device.description().ok().map_or_else(|| id.id().to_string(), |d| d.name().to_string());
+                    let config = device.default_output_config().ok();
+                    Some(OutputDevice {
+                        is_default: false,
+                        id: id.to_string(),
+                        // "ASIO: Pioneer DDJ": the same hardware is in the list under Windows' own name too.
+                        name: format!("{}: {name}", host_id.name()),
+                        channels: config.as_ref().map_or(0, |c| c.channels()),
+                        sample_rate: config.as_ref().map_or(0, |c| c.sample_rate()),
+                    })
+                }).collect::<Vec<_>>()).unwrap_or_default()
+            })
+            .collect()
+    }).clone()
+}
+
 pub fn list_outputs() -> Result<Vec<OutputDevice>, String> {
     let host = cpal::default_host();
     let default = host.default_output_device().and_then(|d| d.id().ok());
     let devices = host.output_devices().map_err(|e| e.to_string())?;
-    Ok(devices
+    let mut found: Vec<OutputDevice> = devices
         .filter_map(|device| {
             let id = device.id().ok()?;
             let config = device.default_output_config().ok()?;
@@ -39,17 +67,21 @@ pub fn list_outputs() -> Result<Vec<OutputDevice>, String> {
                 sample_rate: config.sample_rate(),
             })
         })
-        .collect())
+        .collect();
+    found.extend(other_hosts());
+    Ok(found)
 }
 
-fn find_device(id: Option<&str>) -> Result<cpal::Device, String> {
+fn parse_id(id: Option<&str>) -> Option<cpal::DeviceId> {
+    id.and_then(|id| id.parse().ok())
+}
+
+/// The id says which host the device is on (the system's own, or ASIO on Windows).
+fn find_device(id: Option<&cpal::DeviceId>) -> Result<cpal::Device, String> {
     let host = cpal::default_host();
-    match id {
-        None => host.default_output_device().ok_or_else(|| "no output device".into()),
-        // A device saved earlier may be unplugged today: the default beats silence.
-        Some(id) => id.parse().ok().and_then(|parsed| host.device_by_id(&parsed))
-            .or_else(|| host.default_output_device()).ok_or_else(|| "no output device".into()),
-    }
+    // A device saved earlier may be unplugged today: the default beats silence.
+    id.and_then(|id| if id.host() == host.id() { host.device_by_id(id) } else { cpal::host_from_id(id.host()).ok()?.device_by_id(id) })
+        .or_else(|| host.default_output_device()).ok_or_else(|| "no output device".into())
 }
 
 /// Live numbers from the audio callbacks.
@@ -86,14 +118,53 @@ pub struct Status {
     pub key_lock_latency_ms: f64,
 }
 
-fn open_config(device: &cpal::Device, buffer: u32) -> Result<cpal::StreamConfig, String> {
-    let config = device.default_output_config().map_err(|e| e.to_string())?;
-    if config.sample_format() != cpal::SampleFormat::F32 {
-        return Err(format!("unsupported sample format {}", config.sample_format()));
+/// The device's own format at our buffer size, or the nearest size the device takes (an ASIO
+/// driver has its own limits).
+fn open_config(device: &cpal::Device, buffer: u32) -> Result<(cpal::StreamConfig, cpal::SampleFormat), String> {
+    let supported = device.default_output_config().map_err(|e| e.to_string())?;
+    let format = supported.sample_format();
+    let frames = match supported.buffer_size() {
+        cpal::SupportedBufferSize::Range { min, max } if min <= max => buffer.clamp(*min, *max),
+        _ => buffer,
+    };
+    let mut config: cpal::StreamConfig = supported.into();
+    config.buffer_size = cpal::BufferSize::Fixed(frames);
+    Ok((config, format))
+}
+
+/// Opens an output that `fill` writes as floats, whatever the device takes: Core Audio and WASAPI
+/// take floats as they are; ASIO drivers mostly want whole numbers, converted here.
+fn build_output<F>(device: &cpal::Device, config: cpal::StreamConfig, format: cpal::SampleFormat, fill: F, timing: Arc<Timing>) -> Result<cpal::Stream, String>
+where F: FnMut(&mut [f32], &cpal::OutputCallbackInfo) + Send + 'static {
+    fn converted<T, F>(device: &cpal::Device, config: cpal::StreamConfig, mut fill: F, timing: Arc<Timing>) -> Result<cpal::Stream, cpal::Error>
+    where T: cpal::SizedSample + cpal::FromSample<f32>, F: FnMut(&mut [f32], &cpal::OutputCallbackInfo) + Send + 'static {
+        // Larger than any callback asks for, so the audio thread never has to grow it.
+        let mut floats = vec![0f32; 1 << 16];
+        device.build_output_stream(
+            config,
+            move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
+                if floats.len() < data.len() { floats.resize(data.len(), 0.0); }
+                let block = &mut floats[..data.len()];
+                fill(block, info);
+                for (out, value) in data.iter_mut().zip(block.iter()) { *out = T::from_sample(value.clamp(-1.0, 1.0)); }
+            },
+            move |_| { timing.stream_errors.fetch_add(1, Relaxed); },
+            None,
+        )
     }
-    let mut config: cpal::StreamConfig = config.into();
-    config.buffer_size = cpal::BufferSize::Fixed(buffer);
-    Ok(config)
+    use cpal::SampleFormat as S;
+    let stream = match format {
+        S::F32 => {
+            let errors = timing.clone();
+            device.build_output_stream(config, fill, move |_| { errors.stream_errors.fetch_add(1, Relaxed); }, None)
+        }
+        S::I32 => converted::<i32, F>(device, config, fill, timing),
+        S::I24 => converted::<cpal::I24, F>(device, config, fill, timing),
+        S::I16 => converted::<i16, F>(device, config, fill, timing),
+        S::F64 => converted::<f64, F>(device, config, fill, timing),
+        other => return Err(format!("unsupported sample format {other}")),
+    };
+    stream.map_err(|e| e.to_string())
 }
 
 /// Carries the cue bus to a second device, whose clock is not the master's: playback speed leans
@@ -134,9 +205,10 @@ impl HeadsetReader {
     }
 }
 
-fn write_stereo(frame: &mut [f32], left: f32, right: f32) {
+/// Channels 1 and 2 carry the stereo pair; with `cue`, channels 3 and 4 carry the headset's.
+fn write_frame(frame: &mut [f32], left: f32, right: f32, cue: Option<[f32; 2]>) {
     for (channel, slot) in frame.iter_mut().enumerate() {
-        *slot = match channel { 0 => left, 1 => right, _ => 0.0 };
+        *slot = match (channel, cue) { (0, _) => left, (1, _) => right, (2, Some(cue)) => cue[0], (3, Some(cue)) => cue[1], _ => 0.0 };
     }
 }
 
@@ -226,6 +298,8 @@ impl Engine {
     }
 
     /// Opens both outputs; `None` is the system default, for the headset as for the master.
+    /// The same device chosen for both, with four outputs or more (a DJ controller's sound card):
+    /// one stream, the master on 1 and 2 and the headset on 3 and 4, as the hardware is wired.
     pub fn set_devices(&mut self, master: Option<&str>, headset: &Option<String>) -> Result<(), String> {
         self.master = None;
         if let Some(render) = self.render.take() { render.end(); }
@@ -234,8 +308,9 @@ impl Engine {
         self.timing = Arc::default();
         let timing = self.timing.clone();
 
-        let device = find_device(master)?;
-        let config = open_config(&device, self.buffer)?;
+        let (master_id, headset_id) = (parse_id(master), parse_id(headset.as_deref()));
+        let device = find_device(master_id.as_ref())?;
+        let (config, format) = open_config(&device, self.buffer)?;
         let (master_rate, master_channels) = (config.sample_rate, config.channels as usize);
         {
             let mut mixer = self.mixer.lock().map_err(|e| e.to_string())?;
@@ -244,10 +319,13 @@ impl Engine {
         }
         self.rate = master_rate;
 
-        let mut cue_tx;
-        {
-            let device = find_device(headset.as_deref())?;
-            let config = open_config(&device, self.buffer)?;
+        let cue_on_master = master_channels >= 4 && master_id.is_some() && master_id == headset_id;
+        let mut cue_tx = None;
+        if cue_on_master {
+            self.headset_rate = Some(master_rate);
+        } else {
+            let device = find_device(headset_id.as_ref())?;
+            let (config, format) = open_config(&device, self.buffer)?;
             let rate = config.sample_rate;
             let channels = config.channels as usize;
             let (tx, ring) = rtrb::RingBuffer::new(1 << 15);
@@ -256,23 +334,15 @@ impl Engine {
                 ring, step: master_rate as f64 / rate as f64, phase: 0.0, current: [0.0; 2], next: [0.0; 2],
                 target_fill: self.buffer as usize * 3, primed: false,
             };
-            let timing = timing.clone();
-            let errors = timing.clone();
-            let stream = device
-                .build_output_stream(
-                    config,
-                    move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
-                        timing.headset_reported_us.store(reported_us(info), Relaxed);
-                        timing.headset_callback_frames.store((data.len() / channels) as u32, Relaxed);
-                        for frame in data.chunks_exact_mut(channels) {
-                            let [left, right] = reader.read(&timing);
-                            write_stereo(frame, left, right);
-                        }
-                    },
-                    move |_| { errors.stream_errors.fetch_add(1, Relaxed); },
-                    None,
-                )
-                .map_err(|e| e.to_string())?;
+            let live = timing.clone();
+            let stream = build_output(&device, config, format, move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                live.headset_reported_us.store(reported_us(info), Relaxed);
+                live.headset_callback_frames.store((data.len() / channels) as u32, Relaxed);
+                for frame in data.chunks_exact_mut(channels) {
+                    let [left, right] = reader.read(&live);
+                    write_frame(frame, left, right, None);
+                }
+            }, timing.clone())?;
             stream.play().map_err(|e| e.to_string())?;
             self.headset = Some(stream);
             self.headset_rate = Some(rate);
@@ -281,38 +351,47 @@ impl Engine {
         let (ring_tx, mut ring) = rtrb::RingBuffer::<f32>::new(8192 * 4);
         let render = RenderThread::start(self.mixer.clone(), ring_tx, master_rate, timing.clone());
         let waker = render.thread.thread().clone();
-        let errors = timing.clone();
-        let stream = device
-            .build_output_stream(
-                config,
-                move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
-                    timing.master_reported_us.store(reported_us(info), Relaxed);
-                    timing.master_callback_frames.store((data.len() / master_channels) as u32, Relaxed);
-                    timing.master_callbacks.fetch_add(1, Relaxed);
-                    let frames = data.len() / master_channels;
-                    let ready = (ring.slots() / 4).min(frames);
-                    if ready < frames { timing.master_underruns.fetch_add(1, Relaxed); }
-                    if let Ok(chunk) = ring.read_chunk(ready * 4) {
-                        let (a, b) = chunk.as_slices();
-                        let mut samples = a.iter().chain(b.iter()).copied();
-                        for out in data.chunks_exact_mut(master_channels).take(ready) {
-                            let (l, r, cl, cr) = (samples.next().unwrap_or(0.0), samples.next().unwrap_or(0.0), samples.next().unwrap_or(0.0), samples.next().unwrap_or(0.0));
-                            write_stereo(out, l, r);
-                            if let Some(tx) = &mut cue_tx { let _ = tx.push(cl); let _ = tx.push(cr); }
-                        }
-                        chunk.commit_all();
-                    }
-                    for out in data.chunks_exact_mut(master_channels).skip(ready) { out.fill(0.0); }
-                    waker.unpark();
-                },
-                move |_| { errors.stream_errors.fetch_add(1, Relaxed); },
-                None,
-            )
-            .map_err(|e| e.to_string())?;
-        stream.play().map_err(|e| e.to_string())?;
+        let live = timing.clone();
+        let stream = build_output(&device, config, format, move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+            live.master_reported_us.store(reported_us(info), Relaxed);
+            live.master_callback_frames.store((data.len() / master_channels) as u32, Relaxed);
+            live.master_callbacks.fetch_add(1, Relaxed);
+            let frames = data.len() / master_channels;
+            let ready = (ring.slots() / 4).min(frames);
+            if ready < frames { live.master_underruns.fetch_add(1, Relaxed); }
+            if let Ok(chunk) = ring.read_chunk(ready * 4) {
+                let (a, b) = chunk.as_slices();
+                let mut samples = a.iter().chain(b.iter()).copied();
+                for out in data.chunks_exact_mut(master_channels).take(ready) {
+                    let (l, r, cl, cr) = (samples.next().unwrap_or(0.0), samples.next().unwrap_or(0.0), samples.next().unwrap_or(0.0), samples.next().unwrap_or(0.0));
+                    write_frame(out, l, r, cue_on_master.then_some([cl, cr]));
+                    if let Some(tx) = &mut cue_tx { let _ = tx.push(cl); let _ = tx.push(cr); }
+                }
+                chunk.commit_all();
+            }
+            for out in data.chunks_exact_mut(master_channels).skip(ready) { out.fill(0.0); }
+            waker.unpark();
+        }, timing.clone());
+        // Without its output the render thread has nothing to feed.
+        let stream = match stream.and_then(|stream| stream.play().map(|()| stream).map_err(|e| e.to_string())) {
+            Ok(stream) => stream,
+            Err(error) => { render.end(); return Err(error); }
+        };
         self.master = Some(stream);
         self.render = Some(render);
         Ok(())
+    }
+
+    /// The console has gone: both outputs close, the render thread ends and the decks give their
+    /// songs back, so the app costs nothing for audio until a console opens the outputs again.
+    pub fn release(&mut self) {
+        self.master = None;
+        if let Some(render) = self.render.take() { render.end(); }
+        self.headset = None;
+        self.headset_rate = None;
+        self.pending = [None, None];
+        if let Ok(mut mixer) = self.mixer.lock() { mixer.unload_all(); }
+        while self.trash.pop().is_ok() {}
     }
 
     pub fn send(&mut self, command: Command) -> Result<(), String> {

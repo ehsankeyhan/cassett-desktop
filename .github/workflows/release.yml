@@ -143,6 +143,13 @@ jobs:
           node -e 'const f="src-tauri/tauri.conf.json",fs=require("fs"),c=JSON.parse(fs.readFileSync(f));c.version=process.env.VERSION;fs.writeFileSync(f,JSON.stringify(c,null,2))'
           perl -0pi -e 's/^version = "[^"]*"/version = "$ENV{VERSION}"/m' src-tauri/Cargo.toml
 
+      # ASIO (Windows): cpal's build reads the ASIO SDK's headers with Clang, which the runner has,
+      # and fetches the SDK from Steinberg itself when CPAL_ASIO_DIR is not set.
+      - name: Point the ASIO build at Clang (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
+
       - name: Build
         working-directory: cassett-desktop
         env:

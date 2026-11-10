@@ -53,3 +53,5 @@ incremental = false
 
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.59", features = ["Win32_System_Threading"] }
+# ASIO beside WASAPI: a controller's own driver, a few milliseconds from hand to sound.
+cpal = { version = "0.18", features = ["asio"] }
