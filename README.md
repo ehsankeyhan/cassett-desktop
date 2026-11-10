@@ -23,6 +23,8 @@ Stage 1. The console's screens are the web app's own. Its sound is Rust: `src/ru
 
 The whole app reuses the web code: `src/App.tsx` routes to the pages in `app/(app)`, `src/next/` stands in for Next. Sign-in is required. Pages that run on the web's server get their data from its existing API routes (`src/server/`). `/user/*` has no such route, so it is not available.
 
+Controllers: Rust acts on faders, knobs, the platter, Play, Cue, hot-cue jumps, loops, beat jumps, the headset button and the tempo fader on the MIDI thread, before the page hears of them (`src-tauri/src/desk.rs`); the page handles the same message afterwards for the screen and everything else. Each request from the page says which controller message it had seen (`src/hardware.ts`), so an older picture of a control does not undo a move on the hardware.
+
 Downloads: `src-tauri/src/downloads.rs`, with `src/downloads/` replacing the web's IndexedDB hooks. Notifications come from the web's INBOX route, the one its Android app pulls (`src/downloads/inbox.ts`).
 
 ## Licence warning

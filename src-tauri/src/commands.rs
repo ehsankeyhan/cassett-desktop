@@ -15,11 +15,13 @@ pub struct AudioState {
     pub sources: Mutex<[Option<std::path::PathBuf>; 2]>,
     /// The newest page listening for reports: an older one's sender stops.
     pub reports: Arc<AtomicU64>,
+    /// Where what the page asks for meets what the controller has already done (`desk.rs`).
+    pub desk: Arc<Mutex<crate::desk::Desk>>,
 }
 
 impl AudioState {
     pub fn new(engine: Engine) -> Self {
-        Self { engine: Arc::new(Mutex::new(engine)), loads: Default::default(), sources: Mutex::default(), reports: Arc::default() }
+        Self { engine: Arc::new(Mutex::new(engine)), loads: Default::default(), sources: Mutex::default(), reports: Arc::default(), desk: Arc::default() }
     }
 }
 
@@ -33,16 +35,29 @@ pub enum Message {
     Play { deck: usize, seq: u64 },
     Pause { deck: usize, seq: u64 },
     Seek { deck: usize, seconds: f64, seq: u64 },
-    Rate { deck: usize, rate: f64, key_lock: bool },
+    /// The parts the rate was made of come along, for a tempo fader moved on the controller.
+    Rate { deck: usize, rate: f64, key_lock: bool,
+        #[serde(default)] tempo_range: Option<f64>, #[serde(default)] base: Option<f64>, #[serde(default)] nudge: Option<f64>,
+        #[serde(default)] correction: Option<f64>, #[serde(default)] scale: Option<f64>, #[serde(default)] lock: Option<bool> },
+    /// What a press on the controller needs to know of a deck: a song is ready, the Hot Cue tab
+    /// is the one on screen, and where the cue and the hot cues are.
+    DeckInfo { deck: usize, ready: bool, pad_mode: String, cue: f64, hot_cues: Vec<Option<f64>>, vinyl: bool, quant: bool,
+        #[serde(default)] bpm: Option<f64>, loop_size: f64, #[serde(default)] loop_in: Option<f64> },
+    /// The beat grid, in milliseconds, for loops that start on the beat.
+    Grid { deck: usize, beats: Vec<f64> },
     StopTime { deck: usize, seconds: f64 },
     Reverse { deck: usize, on: bool },
     Pitch { deck: usize, semitones: f64 },
-    Loop { deck: usize, start: Option<f64>, end: Option<f64> },
+    Loop { deck: usize, start: Option<f64>, end: Option<f64>, #[serde(default)] beats: Option<f64> },
     ScrubStart { deck: usize, seconds: f64 },
     ScrubMove { deck: usize, seconds: f64 },
     ScrubEnd { deck: usize, seq: u64 },
     StemGains { deck: usize, gains: [f32; 4] },
-    Mix { deck: usize, trim: f32, high_db: f32, mid_db: f32, low_db: f32, lowpass: f32, highpass: f32, channel: f32 },
+    Mix { deck: usize, trim: f32, high_db: f32, mid_db: f32, low_db: f32, lowpass: f32, highpass: f32, channel: f32,
+        /// AutoMix is holding the bass: the knob does not reach the sound.
+        #[serde(default)] bass_held: bool },
+    /// The crossfader's curve (smooth, linear, cut), for a fader moved on the controller.
+    FaderCurve { curve: String },
     CueSend { deck: usize, gain: f32 },
     Output { deck: usize, gain: f32 },
     SetFx { deck: usize, name: Option<String> },
@@ -56,18 +71,27 @@ pub enum Message {
 
 #[tauri::command]
 pub fn audio_send(state: State<AudioState>, message: Message) -> Result<(), String> {
-    let mut engine = state.engine.lock().map_err(|e| e.to_string())?;
-    send_one(&mut engine, message)
+    audio_send_many(state, vec![message], None, None)
 }
 
 /// Every message the page produced in one turn (a fader sweep, a controller burst), in order:
 /// one trip instead of one each.
+///
+/// `seen`, one per message: the number of the last controller message the page had handled when
+/// it asked. Without it the page is taken to be up to date. `during`, one per message: the
+/// controller message the page was in the middle of handling, or 0.
 #[tauri::command]
-pub fn audio_send_many(state: State<AudioState>, messages: Vec<Message>) -> Result<(), String> {
+pub fn audio_send_many(state: State<AudioState>, messages: Vec<Message>, seen: Option<Vec<u64>>, during: Option<Vec<u64>>) -> Result<(), String> {
+    // The desk first, then the engine: the MIDI thread takes them in the same order.
+    let mut desk = state.desk.lock().map_err(|e| e.to_string())?;
     let mut engine = state.engine.lock().map_err(|e| e.to_string())?;
     let mut first_error = None;
-    for message in messages {
-        if let Err(error) = send_one(&mut engine, message) { first_error.get_or_insert(error); }
+    for (index, message) in messages.into_iter().enumerate() {
+        let seen = seen.as_ref().and_then(|seen| seen.get(index)).copied().unwrap_or(u64::MAX);
+        let during = during.as_ref().and_then(|during| during.get(index)).copied().unwrap_or(0);
+        for message in desk.page(message, seen, during) {
+            if let Err(error) = send_one(&mut engine, message) { first_error.get_or_insert(error); }
+        }
     }
     first_error.map_or(Ok(()), Err)
 }
@@ -82,15 +106,16 @@ fn send_one(engine: &mut Engine, message: Message) -> Result<(), String> {
         Message::Play { deck, seq } => Command::Play(deck, seq),
         Message::Pause { deck, seq } => Command::Pause(deck, seq),
         Message::Seek { deck, seconds, seq } => Command::Seek(deck, seconds, seq),
-        Message::Rate { deck, rate, key_lock } => Command::Rate(deck, rate, key_lock),
+        Message::Rate { deck, rate, key_lock, .. } => Command::Rate(deck, rate, key_lock),
         Message::StopTime { deck, seconds } => Command::StopTime(deck, seconds),
         Message::Reverse { deck, on } => Command::Reverse(deck, on),
         Message::Pitch { deck, semitones } => Command::Pitch(deck, semitones),
-        Message::Loop { deck, start, end } => Command::Loop(deck, start.zip(end)),
+        Message::Loop { deck, start, end, .. } => Command::Loop(deck, start.zip(end)),
         Message::ScrubStart { deck, seconds } => Command::ScrubStart(deck, seconds),
         Message::ScrubMove { deck, seconds } => Command::ScrubMove(deck, seconds),
         Message::ScrubEnd { deck, seq } => Command::ScrubEnd(deck, seq),
-        Message::Mix { deck, trim, high_db, mid_db, low_db, lowpass, highpass, channel } =>
+        Message::FaderCurve { .. } | Message::DeckInfo { .. } | Message::Grid { .. } => return Ok(()),
+        Message::Mix { deck, trim, high_db, mid_db, low_db, lowpass, highpass, channel, .. } =>
             Command::Mix(deck, MixValues { trim, high_db, mid_db, low_db, lowpass, highpass, channel }),
         Message::StemGains { deck, gains } => Command::StemGains(deck, gains),
         Message::CueSend { deck, gain } => Command::CueSend(deck, gain),
@@ -105,7 +130,7 @@ fn send_one(engine: &mut Engine, message: Message) -> Result<(), String> {
         Message::HeadsetMix { cue, master } => Command::HeadsetMix(cue, master),
     };
     let deck_ok = !matches!(&command, Command::Attach(d, ..) | Command::Unload(d) | Command::Play(d, _) | Command::Pause(d, _)
-        | Command::Seek(d, ..) | Command::Rate(d, ..) | Command::StopTime(d, _) | Command::Reverse(d, _) | Command::Pitch(d, _)
+        | Command::Seek(d, ..) | Command::SeekBy(d, ..) | Command::Rate(d, ..) | Command::StopTime(d, _) | Command::Reverse(d, _) | Command::Pitch(d, _)
         | Command::Loop(d, _) | Command::ScrubStart(d, _) | Command::ScrubMove(d, _) | Command::ScrubEnd(d, _) | Command::Mix(d, _) | Command::StemGains(d, _)
         | Command::CueSend(d, _) | Command::Output(d, _) | Command::SetFx(d, _) | Command::FxParams(d, ..) | Command::FxHit(d, _) if *d > 1);
     if !deck_ok { return Err("no such deck".into()); }
@@ -184,6 +209,8 @@ pub fn audio_subscribe(state: State<AudioState>, on_report: Channel<Report>) -> 
 /// in progress give up, the outputs close and the decks free their songs.
 pub fn release(state: &AudioState) {
     state.reports.fetch_add(1, SeqCst);
+    // The next console counts controller messages from nothing: so does the desk.
+    if let Ok(mut desk) = state.desk.lock() { *desk = Default::default(); }
     for load in &state.loads { load.fetch_add(1, SeqCst); }
     if let Ok(mut engine) = state.engine.lock() { engine.release(); }
 }

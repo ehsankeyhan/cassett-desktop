@@ -201,6 +201,12 @@ impl Voice {
         self.jump(seconds * self.source_rate(), seq);
     }
 
+    /// From where the deck is, by this many seconds of song: a beat jump keeps the phase exactly,
+    /// which a place worked out away from the audio thread cannot.
+    pub fn seek_by(&mut self, seconds: f64, seq: u64) {
+        self.jump(self.pos + seconds * self.source_rate(), seq);
+    }
+
     fn jump(&mut self, frame: f64, seq: u64) {
         self.pos = frame.min(self.frames() - 1.0).max(0.0);
         self.seq = seq;

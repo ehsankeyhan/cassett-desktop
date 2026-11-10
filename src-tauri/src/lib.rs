@@ -7,6 +7,7 @@ pub mod vocals;
 mod api_proxy;
 pub mod audio;
 mod commands;
+mod desk;
 mod downloads;
 mod library;
 mod media_cache;
@@ -121,6 +122,7 @@ pub fn run() {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
                 use tauri::Manager;
                 if let Some(audio) = webview.try_state::<commands::AudioState>() { commands::release(&audio); }
+                if let Some(midi) = webview.try_state::<midi::MidiState>() { midi.release(); }
             }
         })
         .manage(midi::MidiState::default())
@@ -140,6 +142,7 @@ pub fn run() {
             commands::audio_set_devices,
             commands::audio_subscribe,
             commands::audio_release,
+            midi::midi_route,
             commands::deck_load,
             commands::deck_cancel_load,
             commands::audio_status,

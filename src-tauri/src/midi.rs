@@ -1,6 +1,9 @@
 //! MIDI controllers, for the Web MIDI stand-in in `src/desktop-midi.ts` (WebKit has no Web MIDI).
 
-use std::sync::{atomic::{AtomicBool, Ordering::SeqCst}, Arc, Condvar};
+use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering::SeqCst}, Arc, Condvar};
+use crate::commands::AudioState;
+use crate::desk::{Binding, Now, Pads, Routes};
+use std::sync::atomic::Ordering::Relaxed;
 use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -24,6 +27,33 @@ pub struct MidiState {
     /// Each open input, and the flag that stops its sender thread.
     inputs: Mutex<HashMap<String, (MidiInputConnection<()>, Arc<AtomicBool>)>>,
     outputs: Mutex<HashMap<String, MidiOutputConnection>>,
+    /// What each input does on its own, without the page (`desk.rs`): the page sends its map.
+    routes: Mutex<HashMap<String, Arc<Mutex<Routes>>>>,
+}
+
+/// Every controller message gets the next number: the page says which it has seen.
+static MESSAGES: AtomicU64 = AtomicU64::new(0);
+
+impl MidiState {
+    fn routes(&self, id: &str) -> Arc<Mutex<Routes>> {
+        self.routes.lock().map(|mut all| all.entry(id.to_owned()).or_default().clone()).unwrap_or_default()
+    }
+
+    /// The page has gone: its inputs close, so nothing acts on a controller with no console.
+    pub fn release(&self) {
+        if let Ok(mut inputs) = self.inputs.lock() {
+            for (_, (_, stop)) in inputs.drain() { stop.store(true, SeqCst); }
+        }
+        if let Ok(mut routes) = self.routes.lock() { routes.clear(); }
+    }
+}
+
+/// The page's map for an input, cut down to what the input acts on itself: faders, knobs and the
+/// platter. Empty while the page is learning a control.
+#[tauri::command]
+pub fn midi_route(state: State<MidiState>, id: String, bindings: Vec<Binding>, jog_ticks: f64, pads: Option<Pads>) -> Result<(), String> {
+    *state.routes(&id).lock().map_err(|e| e.to_string())? = Routes::new(bindings, jog_ticks, pads);
+    Ok(())
 }
 
 /// Two identical controllers share a name, so the id counts repeats.
@@ -68,15 +98,30 @@ pub fn midi_ports() -> Result<Ports, String> {
 const BATCH_EVERY: std::time::Duration = std::time::Duration::from_millis(2);
 
 #[tauri::command]
-pub fn midi_listen(state: State<MidiState>, id: String, on_message: Channel<Vec<Vec<u8>>>) -> Result<(), String> {
+pub fn midi_listen(state: State<MidiState>, audio: State<AudioState>, id: String, on_message: Channel<Vec<(u64, Vec<u8>)>>) -> Result<(), String> {
     let (midi, ports) = input_ports()?;
     let (_, _, port) = ports.iter().find(|(port_id, ..)| *port_id == id).ok_or("midi input gone")?;
-    let pending: Arc<(Mutex<Vec<Vec<u8>>>, Condvar)> = Arc::default();
+    let pending: Arc<(Mutex<Vec<(u64, Vec<u8>)>>, Condvar)> = Arc::default();
+    let (routes, desk, engine) = (state.routes(&id), audio.desk.clone(), audio.engine.clone());
+    let meters = engine.lock().map_err(|e| e.to_string())?.meters();
     let incoming = pending.clone();
     let connection = midi
         .connect(port, "cassett-in", move |_, bytes, _| {
+            let number = MESSAGES.fetch_add(1, SeqCst) + 1;
+            // A fader, knob or platter: to the engine from here, before the page hears of it.
+            let moved = routes.lock().ok().and_then(|mut routes| routes.read(bytes).map(|read| (read, routes.jog_ticks())));
+            if let Some(((action, amount), jog_ticks)) = moved {
+                let now = Now { positions: [0, 1].map(|d| f64::from_bits(meters.decks[d].position.load(Relaxed))), jog_ticks };
+                // The desk, then the engine, as the page's own requests take them.
+                if let Ok(mut desk) = desk.lock() {
+                    let commands = desk.hardware(number, action, amount, &now);
+                    if !commands.is_empty() {
+                        if let Ok(mut engine) = engine.lock() { for command in commands { let _ = engine.send(command); } }
+                    }
+                }
+            }
             let (queue, ready) = &*incoming;
-            if let Ok(mut queue) = queue.lock() { queue.push(bytes.to_vec()); }
+            if let Ok(mut queue) = queue.lock() { queue.push((number, bytes.to_vec())); }
             ready.notify_one();
         }, ())
         .map_err(|e| e.to_string())?;

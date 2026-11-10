@@ -9,6 +9,7 @@ use super::voice::{Voice, BLOCK, STEMS};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 
+#[derive(Clone, Copy)]
 pub struct MixValues {
     pub trim: f32,
     pub high_db: f32,
@@ -28,6 +29,8 @@ pub enum Command {
     Play(usize, u64),
     Pause(usize, u64),
     Seek(usize, f64, u64),
+    /// A seek from where the deck is now, in seconds.
+    SeekBy(usize, f64, u64),
     Rate(usize, f64, bool),
     StopTime(usize, f64),
     Reverse(usize, bool),
@@ -219,6 +222,7 @@ impl Mixer {
                 Command::Play(d, seq) => self.decks[d].voice.play(seq),
                 Command::Pause(d, seq) => self.decks[d].voice.pause(seq),
                 Command::Seek(d, seconds, seq) => self.decks[d].voice.seek(seconds, seq),
+                Command::SeekBy(d, seconds, seq) => self.decks[d].voice.seek_by(seconds, seq),
                 Command::Rate(d, rate, lock) => self.decks[d].voice.set_rate(rate, lock),
                 Command::StopTime(d, seconds) => self.decks[d].voice.set_stop_time(seconds),
                 Command::Reverse(d, on) => self.decks[d].voice.set_reverse(on),
@@ -535,6 +539,16 @@ mod tests {
         assert!(rms(tail) < 1e-5, "{}", rms(tail));
         assert!(mixer.decks.iter().all(|deck| deck.voice.track.is_none()));
         assert!(!meters.decks[0].playing.load(Relaxed) && !meters.decks[1].playing.load(Relaxed));
+    }
+
+    #[test]
+    fn a_beat_jump_moves_from_where_the_deck_is() {
+        let (mut mixer, mut tx, meters, _t) = rig();
+        start(&mut tx, 0, sine(440.0, RATE, 20.0), 1.0, false);
+        run(&mut mixer, 1.0);
+        tx.push(Command::SeekBy(0, 2.0, 3)).ok();
+        run(&mut mixer, 0.5);
+        assert!((position(&meters, 0) - 3.5).abs() < 0.03, "{}", position(&meters, 0));
     }
 
     #[test]

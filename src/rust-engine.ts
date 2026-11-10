@@ -3,6 +3,7 @@
  * The same public API and control logic, with the sound made by Rust instead of Web Audio.
  */
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { hardware } from './hardware';
 import { estimateGridBpm } from '@/lib/playback/automix/grid-tempo';
 import type { AudioFeatures } from '@/lib/playback/automix/analysis';
 import { trackKey } from '@/lib/media/trackColumns';
@@ -121,15 +122,20 @@ class PeakMeter {
 
 // Everything the console says to the audio engine in one turn of the event loop (a fader sweep, a
 // controller burst) goes in one trip, in order: on Windows each trip costs about a millisecond.
-let outbox: Record<string, unknown>[] = [];
+// Each goes with the number of the last controller message the page had handled (src/hardware.ts):
+// Rust has already acted on the controller's faders, knobs and platter, and keeps its own newer
+// value where the page's is from before.
+let outbox: Record<string, unknown>[] = [], seen: number[] = [], during: number[] = [];
 const flushAudio = () => {
-  const messages = outbox;
-  outbox = [];
-  void invoke('audio_send_many', { messages }).catch(error => console.error('[dj]', error));
+  const sent = { messages: outbox, seen, during };
+  outbox = []; seen = []; during = [];
+  void invoke('audio_send_many', sent).catch(error => console.error('[dj]', error));
 };
 const audio = (message: Record<string, unknown>) => {
   if (!outbox.length) queueMicrotask(flushAudio);
   outbox.push(message);
+  seen.push(hardware.seen);
+  during.push(hardware.during);
 };
 
 // Opening the outputs, listening for reports and letting go of them all run one after another, in
@@ -168,12 +174,14 @@ export class DjDeck extends Emitter {
     this.applyMix();
     this.writeRate();
     this.send({ type: 'stopTime', seconds: this.settings.stopSeconds });
+    // An empty deck's switches too (Vinyl, Quantize): the controller is read against them from the start.
+    this.patch({ status: 'empty' });
   }
 
   private patch(next: Partial<DeckState>) {
     let landing: number | null = null;
     if ('loop' in next) {
-      this.send({ type: 'loop', start: next.loop?.start ?? null, end: next.loop?.end ?? null });
+      this.send({ type: 'loop', start: next.loop?.start ?? null, end: next.loop?.end ?? null, beats: next.loop?.beats ?? null });
       // SLIP keeps the song running under a loop; leaving it lands where the song got to.
       if (!this.state.loop && next.loop && this.state.slip && this.state.playing && !this.roll) {
         this.slipLoop = { position: this.position(), at: now() };
@@ -183,6 +191,12 @@ export class DjDeck extends Emitter {
       }
     }
     this.state = { ...this.state, ...next };
+    if ('beatsMs' in next) this.send({ type: 'grid', beats: this.state.beatsMs });
+    if (['status', 'cue', 'hotCues', 'padMode', 'vinyl', 'quant', 'bpm', 'loopSize', 'loopIn'].some(key => key in next)) {
+      const s = this.state;
+      this.send({ type: 'deckInfo', ready: s.status === 'ready', padMode: s.padMode, cue: s.cue, hotCues: s.hotCues,
+        vinyl: s.vinyl, quant: s.quant, bpm: s.bpm, loopSize: s.loopSize, loopIn: s.loopIn });
+    }
     this.emit();
     if (landing != null && this.state.playing) this.seek(landing);
   }
@@ -269,7 +283,7 @@ export class DjDeck extends Emitter {
       highDb: curve(s.eq.high), midDb: curve(s.eq.mid), lowDb: curve(this.autoEq ?? s.eq.low),
       lowpass: x < 0 ? 20000 * (200 / 20000) ** -x : 20000,
       highpass: x > 0 ? 10 * (8000 / 10) ** x : 10,
-      channel: s.volume ** 2 });
+      channel: s.volume ** 2, bassHeld: this.autoEq != null });
     const bpm = this.effectiveBpm();
     this.send({ type: 'fxParams', power: s.effectAmount, x: s.effectX, beat: bpm ? 60 / bpm : DEFAULT_BEAT });
   }
@@ -326,7 +340,8 @@ export class DjDeck extends Emitter {
     const rate = this.liveRate();
     // Rebase first: the position so far was earned at the old speed.
     this.clock = { ...this.clock, position: this.position(), time: now() };
-    this.send({ type: 'rate', rate, keyLock: this.state.keyLock && this.brake === 1 && this.speed === 1 });
+    this.send({ type: 'rate', rate, keyLock: this.state.keyLock && this.brake === 1 && this.speed === 1,
+      tempoRange: this.state.tempoRange, base: this.rate(), nudge: this.nudge, correction: this.correction, scale: this.brake * this.speed, lock: this.state.keyLock });
   }
 
   async load(track: DjTrack) {
@@ -788,6 +803,7 @@ export class DjEngine extends Emitter {
 
   private applyFader() {
     const [a, b] = crossfaderGains(this.state.crossfader, this.state.settings.crossfaderCurve);
+    audio({ type: 'faderCurve', curve: this.state.settings.crossfaderCurve });
     audio({ type: 'output', deck: 0, gain: a });
     audio({ type: 'output', deck: 1, gain: b });
   }
