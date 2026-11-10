@@ -197,6 +197,9 @@ cut("    const context = new AudioContext({ latencyHint", "    this.decks = [new
 rep("""    this.decks = [new DjDeck(0, context, this.master, () => this.replan(true)),
       new DjDeck(1, context, this.master, () => this.replan(true))];""", """    this.decks = [new DjDeck(0, () => this.replan(true)), new DjDeck(1, () => this.replan(true))];""")
 rep("new SampleBank(context, this.master)", "new SampleBank(samplerContext(), samplerOutput())")
+# A deck's channel is Rust's: the sampler is told which deck, not handed a node.
+rep("this.samples.send(i, deck.sampleInput())", "this.samples.send(i, samplerOutput(i) as unknown as AudioNode)")
+rep("  /** Where the sampler joins this deck: before its fader, so the fader, crossfader and headset send all apply. */\n  sampleInput(): AudioNode { return this.pre; }\n", "")
 cut("    this.wireMaster();\n", "    for (const deck of this.decks) { deck.applySettings(settings)", """    const page = window as { __CASSETT_SELFTEST__?: boolean; __CASSETT_ENGINE__?: DjEngine };
     if (page.__CASSETT_SELFTEST__) page.__CASSETT_ENGINE__ = this;
     void this.applyOutputs(settings);

@@ -37,6 +37,23 @@ fn tell(app: &AppHandle, id: &str, status: &'static str, progress: f32, message:
     let _ = app.emit("analysis", Event { id: id.to_owned(), status, progress, message });
 }
 
+/// The listener paused analysis: the worker waits before the next song and between a song's steps.
+static PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn hold() {
+    while PAUSED.load(std::sync::atomic::Ordering::Relaxed) { std::thread::sleep(std::time::Duration::from_millis(200)); }
+}
+
+/// Pauses or resumes the queue; with no value, only says which it is.
+#[tauri::command]
+pub fn analysis_pause(app: AppHandle, paused: Option<bool>) -> bool {
+    if let Some(paused) = paused {
+        PAUSED.store(paused, std::sync::atomic::Ordering::Relaxed);
+        let _ = app.emit("analysis-paused", paused);
+    }
+    PAUSED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Queues songs and starts the worker if it is idle. Songs already waiting are not added twice.
 #[tauri::command]
 pub fn analysis_queue(app: AppHandle, items: Vec<Item>) -> Result<(), String> {
@@ -60,6 +77,7 @@ pub fn analysis_queue(app: AppHandle, items: Vec<Item>) -> Result<(), String> {
 fn work(app: AppHandle) {
     crate::background::lower_this_thread();
     loop {
+        hold();
         let next = {
             let Ok(mut q) = queue().lock() else { return };
             match q.items.pop_front() { Some(item) => item, None => { q.running = false; return; } }
@@ -99,19 +117,24 @@ fn mono(track: &decode::Track) -> Vec<f32> {
 fn analyse(app: &AppHandle, item: &Item) -> Result<serde_json::Value, String> {
     let bytes = song_bytes(app, &item.source)?;
     tell(app, &item.id, "working", 0.1, None);
+    hold();
     let track = decode::decode(bytes)?;
     let duration_ms = (track.seconds() * 1000.0).round() as i64;
     let (lufs, true_peak) = loudness(&track);
     let (start_ms, end_ms) = audible_span(&track, duration_ms);
     tell(app, &item.id, "working", 0.25, None);
+    hold();
 
     let (beats, downbeats) = beats(app, &track, &item.id)?;
     let bpm = tempo(&beats);
     tell(app, &item.id, "working", 0.85, None);
+    hold();
     let energy = energy(&track, lufs, &beats);
     tell(app, &item.id, "working", 0.9, None);
+    hold();
     let vocals = vocal_regions(app, &track, &item.id)?;
     tell(app, &item.id, "working", 0.95, None);
+    hold();
     let key = musical_key(app, &track, &item.id)?;
     let cues = hot_cues(&track, &downbeats, &vocals, start_ms, end_ms);
     let (key_pitch, key_mode) = match key { Some((p, m)) => (json!(p), json!(m)), None => (json!(null), json!(null)) };

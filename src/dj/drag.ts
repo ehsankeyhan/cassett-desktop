@@ -3,10 +3,10 @@ import type { DjTrack } from '@/lib/dj/engine';
 /**
  * Dragging inside the console, done with the pointer rather than HTML drag and drop, which the
  * window keeps for files coming in from Finder. Targets mark themselves in the markup:
- * `data-deck-drop="0|1"` (a deck), `data-queue-row="<index>"` (a row of the queue) and
- * `data-queue-drop` (anywhere that adds to the queue).
+ * `data-deck-drop="0|1"` (a deck), `data-queue-row="<index>"` (a row of the queue),
+ * `data-queue-drop` (anywhere that adds to the queue) and `data-playlist-drop="<id>"` (a local playlist).
  */
-export type DropTarget = { kind: 'deck'; deck: 0 | 1 } | { kind: 'queue-row'; index: number } | { kind: 'queue' } | { kind: 'library' } | null;
+export type DropTarget = { kind: 'deck'; deck: 0 | 1 } | { kind: 'queue-row'; index: number } | { kind: 'queue' } | { kind: 'playlist'; id: number } | { kind: 'library' } | null;
 
 export function targetAt(x: number, y: number): DropTarget {
   const el = document.elementFromPoint(x, y);
@@ -15,6 +15,8 @@ export function targetAt(x: number, y: number): DropTarget {
   const row = el?.closest<HTMLElement>('[data-queue-row]');
   if (row) return { kind: 'queue-row', index: Number(row.dataset.queueRow) };
   if (el?.closest('[data-queue-drop]')) return { kind: 'queue' };
+  const playlist = el?.closest<HTMLElement>('[data-playlist-drop]');
+  if (playlist) return { kind: 'playlist', id: Number(playlist.dataset.playlistDrop) };
   if (el?.closest('.dj-browser')) return { kind: 'library' };
   return null;
 }
@@ -22,7 +24,7 @@ export function targetAt(x: number, y: number): DropTarget {
 /** Lights up whatever is under the pointer; null clears it. */
 let lit: HTMLElement | null = null;
 export function light(x: number | null, y = 0) {
-  const el = x == null ? null : document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-deck-drop], [data-queue-row], [data-queue-drop]') ?? null;
+  const el = x == null ? null : document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-deck-drop], [data-queue-row], [data-queue-drop], [data-playlist-drop]') ?? null;
   if (el === lit) return;
   lit?.removeAttribute('data-drop-over');
   lit = el;

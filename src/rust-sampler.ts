@@ -25,13 +25,21 @@ class Source {
   buffer: AudioBuffer | null = null;
   onended: (() => void) | null = null;
   private id = 0;
+  private deck: number | null = null;
+  private level: Gain | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
-  connect() { return this; }
+  /** Into the master, or a deck's channel when the bank sends it there. */
+  connect(target?: { deck?: number | null }) {
+    this.deck = target?.deck ?? null;
+    this.level = target instanceof Gain ? target : null;
+    return this;
+  }
   start(at = 0) {
     if (!this.buffer) return;
     this.id = idOf(this.buffer);
+    this.level?.carry(this.id);
     const delay = Math.max(0, at - performance.now() / 1000);
-    void invoke('sampler_play', { id: this.id, delay });
+    void invoke('sampler_play', { id: this.id, delay, deck: this.deck });
     this.timer = setTimeout(() => this.onended?.(), (delay + this.buffer.duration) * 1000);
   }
   stop() {
@@ -41,12 +49,35 @@ class Source {
   }
 }
 
+/**
+ * The bank's gains. One that feeds another gain is a pad's own level: Rust keeps that per sound.
+ * Any other is the sampler's level, one for everything.
+ */
 class Gain {
-  readonly gain = {
-    set value(v: number) { void invoke('sampler_volume', { value: v }); },
-    setTargetAtTime(v: number) { void invoke('sampler_volume', { value: v }); },
+  deck: number | null = null;
+  private own = false;
+  private value = 1;
+  private sounds = new Set<number>();
+  private set = (v: number) => {
+    this.value = v;
+    if (!this.own) { void invoke('sampler_volume', { value: v }); return; }
+    this.sounds.forEach(id => void invoke('sampler_gain', { id, value: v }));
   };
-  connect() { return this; }
+  readonly gain = (set => ({
+    set value(v: number) { set(v); },
+    setTargetAtTime(v: number) { set(v); },
+  }))(this.set);
+  connect(target?: { deck?: number | null }) {
+    this.deck = target?.deck ?? null;
+    this.own = target instanceof Gain;
+    return this;
+  }
+  /** A sound about to play through this level. */
+  carry(id: number) {
+    if (!this.own) return;
+    this.sounds.add(id);
+    void invoke('sampler_gain', { id, value: this.value });
+  }
 }
 
 export const samplerContext = () => ({
@@ -59,4 +90,5 @@ export const samplerContext = () => ({
   decodeAudioData: (data: ArrayBuffer) => decoder.decodeAudioData(data),
 });
 
-export const samplerOutput = () => ({});
+/** Where the sampler plays: the master, or a deck's channel (before its fader). */
+export const samplerOutput = (deck: number | null = null) => ({ deck });

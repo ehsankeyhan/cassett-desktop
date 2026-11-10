@@ -24,6 +24,7 @@ export const analyse = (tracks: DjTrack[]) =>
 /** Songs being analysed now or waiting, with how far along each is. */
 let runs = new Map<string, number>();
 const listeners = new Set<() => void>();
+const publish = () => listeners.forEach(fn => fn());
 void listen<{ id: string; status: 'waiting' | 'working' | 'done' | 'failed'; progress: number }>('analysis', event => {
   const next = new Map(runs);
   if (event.payload.status === 'done' || event.payload.status === 'failed') next.delete(event.payload.id);
@@ -32,3 +33,10 @@ void listen<{ id: string; status: 'waiting' | 'working' | 'done' | 'failed'; pro
   listeners.forEach(fn => fn());
 });
 export const useAnalysisRuns = () => useSyncExternalStore(fn => { listeners.add(fn); return () => { listeners.delete(fn); }; }, () => runs);
+
+/** The whole queue held or let go: the song being worked on stops at its next step. */
+let paused = false;
+void invoke<boolean>('analysis_pause').then(now => { paused = now; publish(); }).catch(() => undefined);
+void listen<boolean>('analysis-paused', event => { paused = event.payload; publish(); });
+export const pauseAnalysis = (on: boolean) => invoke('analysis_pause', { paused: on });
+export const useAnalysisPaused = () => useSyncExternalStore(fn => { listeners.add(fn); return () => { listeners.delete(fn); }; }, () => paused);

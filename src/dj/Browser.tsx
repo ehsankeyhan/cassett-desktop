@@ -17,10 +17,12 @@ import FavoriteFill from '@/public/icons/favorite-fill.svg';
 import FavoriteIcon from '@/public/icons/favorite.svg';
 import DownloadedIcon from '@/public/icons/downloaded.svg';
 import SongIcon from '@/public/icons/song.svg';
-import { addTrack, addTracks, useDownloads, type DownloadItem } from '../downloads/store';
+import { addTrack, addTracks, pauseDownloads, resumeDownloads, useDownloads, type DownloadItem } from '../downloads/store';
 import { toLocalTrack, type LocalRow } from './library';
 import { addFolder, folderTracks, folders as listFolders, isLocal, pickFolder, removeFolder, rescanFolder, searchLocal, useKnown, useScan, type Folder } from './library';
-import { analyse, useAnalysisRuns, withAnalysis } from './analysis';
+import { analyse, pauseAnalysis, useAnalysisPaused, useAnalysisRuns, withAnalysis } from './analysis';
+import { addToPlaylist, createPlaylist, deletePlaylist, lastPlaylist, playlistTracks, removeFromPlaylist, renamePlaylist, usePlaylists, type LocalPlaylist } from './playlists';
+import ContextMenu, { type MenuItem, type MenuState } from './ContextMenu';
 import { clearQueue, dequeue, enqueue, enqueueAt, moveInQueue, useQueue } from './queue';
 import { dragRow, light, targetAt } from './drag';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -31,7 +33,7 @@ export const DRAG_TYPE = 'application/x-cassett-dj-track';
 
 type Source =
   | { kind: 'search' } | { kind: 'queue' } | { kind: 'liked' } | { kind: 'downloaded' }
-  | { kind: 'folder'; folder: Folder } | { kind: 'playlist'; collection: DjCollection; own: boolean };
+  | { kind: 'folder'; folder: Folder } | { kind: 'local-playlist'; playlist: LocalPlaylist } | { kind: 'playlist'; collection: DjCollection; own: boolean };
 
 const WORDS = {
   en: {
@@ -42,6 +44,9 @@ const WORDS = {
     download: 'Download', downloading: 'Downloading', inDownloads: 'Downloaded', favorite: 'Add to favorites', unfavorite: 'Remove from favorites',
     sortBy: 'Sort by', filters: { fav: 'Favorites only', analysed: 'Analysed only', stems: 'With stems only' }, nothingMatches: 'Nothing matches these filters',
     stems: 'Stems ready', analysed: 'Analysed', analyse: 'Analyse', analyseAll: 'Analyse all', analysing: 'Analysing…', offline: 'Offline: your downloads and folders still work.',
+    localPlaylists: 'Local playlists', newPlaylist: 'New playlist', playlistName: 'Playlist name', rename: 'Rename', deletePlaylist: 'Delete playlist', emptyPlaylist: 'Right-click a song, or drag it here, to add it to this playlist.',
+    addToLast: (name: string) => `Add to “${name}”`, addToPlaylist: 'Add to playlist', removeFromPlaylist: 'Remove from playlist', loadA: 'Load on deck A', loadB: 'Load on deck B', playNextItem: 'Play next',
+    analyseAgain: 'Analyse again', clearStems: 'Clear stems', pauseDownload: 'Pause download', resumeDownload: 'Resume download', pause: 'Pause', resume: 'Resume', paused: 'Paused',
     missing: 'This folder is not there any more', scanning: (d: number, t: number) => `Reading ${d} of ${t}…`, emptyFolder: 'No music in this folder yet', noDownloads: 'Songs you download show up here, also offline.',
   },
   fa: {
@@ -52,6 +57,9 @@ const WORDS = {
     download: 'دانلود', downloading: 'در حال دانلود', inDownloads: 'دانلود شده', favorite: 'افزودن به علاقه‌مندی‌ها', unfavorite: 'حذف از علاقه‌مندی‌ها',
     sortBy: 'مرتب‌سازی با', filters: { fav: 'فقط علاقه‌مندی‌ها', analysed: 'فقط آنالیز شده‌ها', stems: 'فقط با استم' }, nothingMatches: 'چیزی با این فیلترها پیدا نشد',
     stems: 'استم آماده است', analysed: 'آنالیز شده', analyse: 'آنالیز', analyseAll: 'آنالیز همه', analysing: 'در حال آنالیز…', offline: 'آفلاین هستی: دانلودها و پوشه‌ها کار می‌کنن.',
+    localPlaylists: 'پلی‌لیست‌های لوکال', newPlaylist: 'پلی‌لیست جدید', playlistName: 'اسم پلی‌لیست', rename: 'تغییر نام', deletePlaylist: 'حذف پلی‌لیست', emptyPlaylist: 'روی یه آهنگ راست‌کلیک کن، یا بکشش اینجا، تا به این پلی‌لیست اضافه بشه.',
+    addToLast: (name: string) => `افزودن به «${name}»`, addToPlaylist: 'افزودن به پلی‌لیست', removeFromPlaylist: 'حذف از پلی‌لیست', loadA: 'لود روی دک A', loadB: 'لود روی دک B', playNextItem: 'پخش بعدی',
+    analyseAgain: 'آنالیز دوباره', clearStems: 'پاک کردن استم', pauseDownload: 'توقف دانلود', resumeDownload: 'ادامه دانلود', pause: 'توقف', resume: 'ادامه', paused: 'متوقف',
     missing: 'این پوشه دیگه وجود نداره', scanning: (d: number, t: number) => `خوندن ${d} از ${t}…`, emptyFolder: 'هنوز آهنگی توی این پوشه نیست', noDownloads: 'آهنگ‌هایی که دانلود می‌کنی اینجا میان، آفلاین هم.',
   },
 };
@@ -79,7 +87,7 @@ const sortValue = (track: DjTrack, by: SortKey): string | number | null => {
   }
 };
 
-const sourceKey = (s: Source) => s.kind === 'folder' ? `folder:${s.folder.id}` : s.kind === 'playlist' ? `playlist:${s.collection.id}` : s.kind;
+const sourceKey = (s: Source) => s.kind === 'folder' ? `folder:${s.folder.id}` : s.kind === 'local-playlist' ? `local-playlist:${s.playlist.id}` : s.kind === 'playlist' ? `playlist:${s.collection.id}` : s.kind;
 
 /** A catalog song's star, the web's own favourite control. */
 function Star({ track, label }: { track: DjTrack; label: { on: string; off: string } }) {
@@ -100,7 +108,20 @@ function DownloadCell({ track, row, t }: { track: DjTrack; row: DownloadItem | u
   const access = useFreeAccess();
   if (row?.status === 'completed') return <span className="dj-row-tag dj-row-tag--done" title={t.inDownloads}>✓</span>;
   if (row?.status === 'pending' || row?.status === 'downloading') {
-    return <span className="dj-row-progress" title={t.downloading}><CircleProgress size={16} progress={row.progress * 100} strokeWidth={2} /></span>;
+    return (
+      <button type="button" className="dj-row-progress" title={`${t.downloading} · ${t.pauseDownload}`} aria-label={`${t.pauseDownload}: ${track.name}`}
+        onClick={event => { event.stopPropagation(); void pauseDownloads([track.id]); }}>
+        <CircleProgress size={16} progress={row.progress * 100} strokeWidth={2} />
+      </button>
+    );
+  }
+  if (row?.status === 'paused') {
+    return (
+      <button type="button" className="dj-row-download" data-paused title={`${t.paused} ${Math.round(row.progress * 100)}% · ${t.resumeDownload}`} aria-label={`${t.resumeDownload}: ${track.name}`}
+        onClick={event => { event.stopPropagation(); void resumeDownloads([track.id]); }}>
+        ▶
+      </button>
+    );
   }
   return (
     <button type="button" className="dj-row-download" aria-label={`${t.download}: ${track.name}`} title={t.download}
@@ -129,6 +150,12 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
   const queue = useQueue();
   const queuedIds = useMemo(() => new Set(queue.map(x => x.id)), [queue]);
   const analysing = useAnalysisRuns();
+  const analysisPaused = useAnalysisPaused();
+  const playlists = usePlaylists();
+  const [menu, setMenu] = useState<MenuState>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  // The name box in the tree: a new playlist (with the songs waiting to go in it), or a rename.
+  const [naming, setNaming] = useState<{ id?: number; name: string; pending?: DjTrack[] } | null>(null);
   const [source, setSource] = useState<Source>({ kind: 'search' });
   const [query, setQuery] = useState('');
   const [library, setLibrary] = useState<DjLibrary | null>(null);
@@ -191,6 +218,7 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
         else if (source.kind === 'liked') run = Promise.resolve(library?.liked ?? []);
         else if (source.kind === 'downloaded') run = Promise.resolve(downloadedTracks);
         else if (source.kind === 'folder') run = folderTracks(source.folder.id);
+        else if (source.kind === 'local-playlist') run = playlistTracks(source.playlist.id);
         else run = fetchCollection(source.collection, token, locale, abort.signal);
       }
       setStatus('loading');
@@ -211,7 +239,7 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
     const timer = setTimeout(start, source.kind === 'search' ? 350 : 0);
     return () => { clearTimeout(timer); abort.abort(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source, query, library, token, locale, source.kind === 'downloaded' ? downloadedKey : '', source.kind === 'queue' ? queue : null, scan === null, knownSongs.analysed.size]);
+  }, [source, query, library, token, locale, source.kind === 'downloaded' ? downloadedKey : '', source.kind === 'queue' ? queue : null, source.kind === 'local-playlist' ? playlists : null, scan === null, knownSongs.analysed.size]);
 
   const all = useMemo(() => [...localHits, ...tracks.filter(x => !localHits.some(h => h.id === x.id))], [localHits, tracks]);
   const { userData: favoritesOf } = useAuth();
@@ -235,6 +263,7 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
 
   // Sources in the order the listener reaches for them.
   const userId = String(userData?.id ?? '');
+  const localPlaylists = playlists;
   const sources: Source[] = useMemo(() => {
     const playlists = (library?.playlists ?? []).map(collection => {
       const id = String(collection.raw.originalId ?? collection.id);
@@ -242,8 +271,17 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
     });
     return [{ kind: 'search' }, { kind: 'queue' }, { kind: 'liked' }, { kind: 'downloaded' },
       ...localFolders.map(folder => ({ kind: 'folder' as const, folder })),
+      ...localPlaylists.map(playlist => ({ kind: 'local-playlist' as const, playlist })),
       ...playlists.filter(p => p.own), ...playlists.filter(p => !p.own)];
-  }, [library, localFolders, userId]);
+  }, [library, localFolders, localPlaylists, userId]);
+  useEffect(() => {
+    setSource(current => {
+      if (current.kind !== 'local-playlist') return current;
+      const now = localPlaylists.find(p => p.id === current.playlist.id);
+      if (!now) return { kind: 'downloaded' };
+      return now.name === current.playlist.name && now.tracks === current.playlist.tracks ? current : { kind: 'local-playlist', playlist: now };
+    });
+  }, [localPlaylists]);
   const isFavoritePlaylist = (collection: DjCollection) => isFavorited(userData, resolveFavoriteTarget(collection.raw));
 
   // The controller's browse knob and load buttons work on this selection.
@@ -287,9 +325,52 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
   const catalogRows = visible.filter(x => !isLocal(x));
   const missingDownloads = catalogRows.filter(x => downloadOf(x.id)?.status !== 'completed');
   const downloadingAny = catalogRows.some(x => ['pending', 'downloading'].includes(downloadOf(x.id)?.status ?? ''));
-  const canDownloadAll = (source.kind === 'liked' || source.kind === 'playlist' || source.kind === 'queue') && catalogRows.length > 0;
+  const pausedDownloads = catalogRows.filter(x => downloadOf(x.id)?.status === 'paused').map(x => x.id);
+  const activeDownloads = catalogRows.filter(x => ['pending', 'downloading'].includes(downloadOf(x.id)?.status ?? '')).map(x => x.id);
+  const canDownloadAll = (source.kind === 'liked' || source.kind === 'playlist' || source.kind === 'local-playlist' || source.kind === 'queue') && catalogRows.length > 0;
   const unanalysed = visible.filter(x => !x.features?.bpm && !knownSongs.analysed.has(x.id));
   const analysingAny = visible.some(x => analysing.has(x.id));
+  const analysingCount = visible.filter(x => analysing.has(x.id)).length;
+
+  const queueDownload = (track: DjTrack) => {
+    if (access.ensure('offlineDownloads')) void addTrack({ id: track.id, trackName: track.name, artists: [{ name: track.artist }], images: track.image, downloadLink: track.link });
+  };
+  const commitName = async () => {
+    const named = naming;
+    setNaming(null);
+    const name = named?.name.trim();
+    if (!named || !name) return;
+    if (named.id != null) { await renamePlaylist(named.id, name).catch(() => undefined); return; }
+    const id = await createPlaylist(name).catch(() => null);
+    if (id == null) return;
+    if (named.pending?.length) await addToPlaylist(id, named.pending).catch(() => undefined);
+    else setSource({ kind: 'local-playlist', playlist: { id, name, tracks: 0 } });
+  };
+  const trackMenu = (track: DjTrack): MenuItem[] => {
+    const last = lastPlaylist(localPlaylists);
+    const here = source.kind === 'local-playlist' ? source.playlist.id : null;
+    const download = downloadOf(track.id);
+    const analysed = !!track.features?.bpm || knownSongs.analysed.has(track.id);
+    const items: MenuItem[] = [];
+    if (last && last.id !== here) items.push({ label: t.addToLast(last.name), onSelect: () => void addToPlaylist(last.id, [track]) });
+    items.push({ label: t.addToPlaylist, items: [
+      ...localPlaylists.filter(p => p.id !== here).map(p => ({ label: p.name, hint: String(p.tracks), onSelect: () => void addToPlaylist(p.id, [track]) })),
+      ...(localPlaylists.some(p => p.id !== here) ? ['-' as const] : []),
+      { label: `+ ${t.newPlaylist}…`, onSelect: () => setNaming({ name: '', pending: [track] }) },
+    ] });
+    items.push('-', { label: t.loadA, onSelect: () => onLoad(0, track) }, { label: t.loadB, onSelect: () => onLoad(1, track) }, '-');
+    if (queuedIds.has(track.id)) items.push({ label: t.removeFromQueue, onSelect: () => dequeue(track.id) });
+    else items.push({ label: t.playNextItem, onSelect: () => enqueue(track, true) }, { label: t.addToQueue, onSelect: () => enqueue(track) });
+    items.push('-', { label: analysed ? t.analyseAgain : t.analyse, disabled: analysing.has(track.id), onSelect: () => void analyse([track]) });
+    if (!isLocal(track)) {
+      if (download?.status === 'pending' || download?.status === 'downloading') items.push({ label: t.pauseDownload, onSelect: () => void pauseDownloads([track.id]) });
+      else if (download?.status === 'paused') items.push({ label: t.resumeDownload, onSelect: () => void resumeDownloads([track.id]) });
+      else if (download?.status !== 'completed') items.push({ label: t.download, onSelect: () => queueDownload(track) });
+    }
+    if (knownSongs.stems.has(track.id)) items.push({ label: t.clearStems, danger: true, onSelect: () => void invoke('stems_clear', { track: track.id }) });
+    if (here != null) items.push('-', { label: t.removeFromPlaylist, danger: true, onSelect: () => void removeFromPlaylist(here, [track.id]) });
+    return items;
+  };
 
   const startDownloadAll = () => {
     if (!access.ensure('offlineDownloads')) return;
@@ -340,15 +421,16 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
   };
 
   const label = (s: Source) => s.kind === 'search' ? m.browser.search : s.kind === 'queue' ? t.queue : s.kind === 'liked' ? t.songs
-    : s.kind === 'downloaded' ? t.downloaded : s.kind === 'folder' ? s.folder.name : s.collection.name;
+    : s.kind === 'downloaded' ? t.downloaded : s.kind === 'folder' ? s.folder.name : s.kind === 'local-playlist' ? s.playlist.name : s.collection.name;
   const heading = (s: Source, i: number) => {
     const previous = sources[i - 1];
     if (s.kind === 'folder' && previous?.kind !== 'folder') return t.folders;
+    if (s.kind === 'local-playlist' && previous?.kind !== 'local-playlist') return t.localPlaylists;
     if (s.kind === 'playlist' && s.own && !(previous?.kind === 'playlist' && previous.own)) return m.browser.playlists;
     if (s.kind === 'playlist' && !s.own && !(previous?.kind === 'playlist' && !previous.own)) return t.saved;
     return null;
   };
-  const empty = source.kind === 'queue' ? t.queueEmpty : source.kind === 'downloaded' ? t.noDownloads : source.kind === 'folder' ? (source.folder.missing ? t.missing : t.emptyFolder) : m.browser.empty;
+  const empty = source.kind === 'queue' ? t.queueEmpty : source.kind === 'downloaded' ? t.noDownloads : source.kind === 'folder' ? (source.folder.missing ? t.missing : t.emptyFolder) : source.kind === 'local-playlist' ? t.emptyPlaylist : m.browser.empty;
   const stars = { on: t.unfavorite, off: t.favorite };
 
   return (
@@ -362,6 +444,15 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
               {title && <h3>{title}</h3>}
               <button type="button" dir="auto" data-queue-drop={next.kind === 'queue' || undefined} data-on={sourceKey(next) === sourceKey(source)} data-cursor={focus === 'sources' && i === sourceCursor}
                 data-missing={next.kind === 'folder' && next.folder.missing}
+                data-playlist-drop={next.kind === 'local-playlist' ? next.playlist.id : undefined}
+                onContextMenu={next.kind !== 'local-playlist' ? undefined : e => {
+                  e.preventDefault();
+                  const playlist = next.playlist;
+                  setMenu({ x: e.clientX, y: e.clientY, items: [
+                    { label: t.rename, onSelect: () => setNaming({ id: playlist.id, name: playlist.name }) },
+                    { label: t.deletePlaylist, danger: true, onSelect: () => void deletePlaylist(playlist.id) },
+                  ] });
+                }}
                 onClick={() => { setSource(next); setSourceCursor(i); setFocus('tracks'); }}>
                 {next.kind === 'queue' && (
                   <svg className="dj-source-icon dj-source-icon--line" viewBox="0 0 16 16" aria-hidden="true">
@@ -380,12 +471,26 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
                 {next.kind === 'queue' && queue.length > 0 && <span className="dj-source-count">{queue.length}</span>}
                 {next.kind === 'downloaded' && downloadedTracks.length > 0 && <span className="dj-source-count">{downloadedTracks.length}</span>}
                 {next.kind === 'folder' && <span className="dj-source-count">{next.folder.tracks}</span>}
+                {next.kind === 'local-playlist' && (
+                  <svg className="dj-source-icon dj-source-icon--line" viewBox="0 0 16 16" aria-hidden="true" style={{ order: -1 }}>
+                    <path d="M2 4h12M2 8h8M2 12h6M12.5 8.5v5.2M12.5 8.5l2.2.9" strokeWidth="1.4" strokeLinecap="round" />
+                  </svg>
+                )}
+                {next.kind === 'local-playlist' && <span className="dj-source-count">{next.playlist.tracks}</span>}
               </button>
               {next.kind === 'downloaded' && !localFolders.length && <h3>{t.folders}</h3>}
             </span>
           );
         })}
         <button type="button" className="dj-source-add" onClick={() => void onAddFolder()}>+ {t.addFolder}</button>
+        {naming ? (
+          <input className="dj-source-name" autoFocus dir="auto" value={naming.name} placeholder={t.playlistName} aria-label={t.playlistName} maxLength={120}
+            onChange={e => setNaming({ ...naming, name: e.target.value })}
+            onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') void commitName(); else if (e.key === 'Escape') setNaming(null); }}
+            onBlur={() => void commitName()} />
+        ) : (
+          <button type="button" className="dj-source-add" onClick={() => setNaming({ name: '' })}>+ {t.newPlaylist}</button>
+        )}
       </nav>
       <div className="dj-browser__list" data-queue-drop={source.kind === 'queue' || undefined}>
         <div className="dj-browser__bar">
@@ -408,14 +513,22 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
             <button type="button" data-on={view.filters.analysed} aria-pressed={view.filters.analysed} title={t.filters.analysed} aria-label={t.filters.analysed} onClick={() => flip('analysed')}>A</button>
             <button type="button" data-on={view.filters.stems} aria-pressed={view.filters.stems} title={t.filters.stems} aria-label={t.filters.stems} onClick={() => flip('stems')}>S</button>
           </span>
-          {canDownloadAll && (
-            <button type="button" className="dj-btn" disabled={!missingDownloads.length || downloadingAny} onClick={startDownloadAll}>
-              {downloadingAny ? t.downloadingAll : missingDownloads.length ? `↓ ${t.downloadAll} (${missingDownloads.length})` : `✓ ${t.allDownloaded}`}
+          {downloadingAny ? (
+            <button type="button" className="dj-btn" title={t.pauseDownload} onClick={() => void pauseDownloads(activeDownloads)}>❚❚ {t.downloadingAll} ({activeDownloads.length})</button>
+          ) : pausedDownloads.length ? (
+            <button type="button" className="dj-btn" onClick={() => void resumeDownloads(pausedDownloads)}>▶ {t.resumeDownload} ({pausedDownloads.length})</button>
+          ) : canDownloadAll && (
+            <button type="button" className="dj-btn" disabled={!missingDownloads.length} onClick={startDownloadAll}>
+              {missingDownloads.length ? `↓ ${t.downloadAll} (${missingDownloads.length})` : `✓ ${t.allDownloaded}`}
             </button>
           )}
-          {visible.length > 0 && (
-            <button type="button" className="dj-btn" disabled={!unanalysed.length || analysingAny} onClick={() => void analyse(unanalysed)}>
-              {analysingAny ? t.analysing : `${t.analyseAll}${unanalysed.length ? ` (${unanalysed.length})` : ''}`}
+          {analysingAny || (analysisPaused && analysing.size > 0) ? (
+            <button type="button" className="dj-btn" data-on={analysisPaused} title={analysisPaused ? t.resume : t.pause} onClick={() => void pauseAnalysis(!analysisPaused)}>
+              {analysisPaused ? `▶ ${t.resume}: ${t.analyse} (${analysing.size})` : `❚❚ ${t.analysing} (${analysingCount})`}
+            </button>
+          ) : visible.length > 0 && (
+            <button type="button" className="dj-btn" disabled={!unanalysed.length} onClick={() => void analyse(unanalysed)}>
+              {`${t.analyseAll}${unanalysed.length ? ` (${unanalysed.length})` : ''}`}
             </button>
           )}
           {source.kind === 'folder' && <>
@@ -443,8 +556,10 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
                   data-queue-row={source.kind === 'queue' ? rowIndex : undefined}
                   title={source.kind === 'queue' ? t.dragToReorder : undefined}
                   onDragStart={e => e.preventDefault()}
+                  onContextMenu={e => { e.preventDefault(); setSelected(rowIndex); setFocus('tracks'); setMenu({ x: e.clientX, y: e.clientY, items: trackMenu(track) }); }}
                   onPointerDown={e => dragRow(e, track, target => {
                     if (target?.kind === 'deck') onLoad(target.deck, track);
+                    else if (target?.kind === 'playlist') void addToPlaylist(target.id, [track]);
                     else if (target?.kind === 'queue-row') {
                       if (source.kind === 'queue') moveInQueue(rowIndex, target.index); else enqueueAt(track, target.index);
                     } else if (target?.kind === 'queue') enqueue(track);
@@ -485,6 +600,7 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
           {!visible.length && status === 'idle' && <p className="dj-browser__empty" dir="auto">{filtering && all.length ? t.nothingMatches : empty}</p>}
         </div>
       </div>
+      <ContextMenu menu={menu} onClose={closeMenu} />
     </section>
   );
 }

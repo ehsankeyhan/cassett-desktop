@@ -21,10 +21,12 @@ fn size(path: &Path) -> (u64, u64) {
 fn data(app: &AppHandle, name: &str) -> Option<PathBuf> { app.path().app_data_dir().ok().map(|d| d.join(name)) }
 fn cache(app: &AppHandle, name: &str) -> Option<PathBuf> { app.path().app_cache_dir().ok().map(|d| d.join(name)) }
 
-/// Stems: one folder per separated song, plus the copy of the song it was made from.
+/// Stems: one folder per separated song, with the app's data (and, from versions before, in the
+/// cache), plus the cached copy of each song they were made from.
 fn stem_entries(app: &AppHandle) -> Vec<PathBuf> {
-    let Some(dir) = cache(app, "stems") else { return Vec::new() };
-    std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect()
+    [data(app, "stems"), cache(app, "stems")].into_iter().flatten()
+        .flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>())
+        .collect()
 }
 
 #[tauri::command]

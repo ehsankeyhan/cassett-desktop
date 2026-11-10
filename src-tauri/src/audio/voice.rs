@@ -157,6 +157,8 @@ impl Voice {
     fn target(&self) -> f64 { if !self.playing { 0.0 } else if self.reverse { -self.rate } else { self.rate } }
 
     pub fn position_seconds(&self) -> f64 { self.pos / self.source_rate() }
+    /// Song seconds per second of sound, as it is moving now.
+    pub fn speed(&self) -> f64 { self.speed }
 
     /// Where the listener is, `lead` seconds of rendered audio behind where the deck has got to.
     pub fn heard_seconds(&self, lead: f64) -> f64 { (self.position_seconds() - self.speed * lead).max(0.0) }
@@ -170,12 +172,23 @@ impl Voice {
 
     /// Switches to the song's stems without a jump. `mix` is the song at the stems' rate.
     pub fn attach_stems(&mut self, mix: Arc<Pcm>, stems: [Arc<Pcm>; STEMS]) -> (Option<Arc<Pcm>>, Option<[Arc<Pcm>; STEMS]>) {
-        let scale = mix.rate as f64 / self.source_rate();
+        self.move_to_rate(mix.rate);
+        (self.track.replace(mix), self.stems.replace(stems))
+    }
+
+    /// Back to the song as it was loaded, without a jump: the stems go.
+    pub fn detach_stems(&mut self, original: Arc<Pcm>) -> (Option<Arc<Pcm>>, Option<[Arc<Pcm>; STEMS]>) {
+        self.move_to_rate(original.rate);
+        (self.track.replace(original), self.stems.take())
+    }
+
+    /// Keeps the place in the song when what is read changes its sample rate.
+    fn move_to_rate(&mut self, rate: u32) {
+        let scale = rate as f64 / self.source_rate();
         self.pos *= scale;
         self.read *= scale;
         if let Some((start, end)) = self.loop_frames { self.loop_frames = Some((start * scale, end * scale)); }
         if self.stretching { self.restart_stretch(); }
-        (self.track.replace(mix), self.stems.replace(stems))
     }
 
     pub fn set_stem_gains(&mut self, gains: [f32; STEMS]) { self.stem_gains = gains; }

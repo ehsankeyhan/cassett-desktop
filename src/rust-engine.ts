@@ -14,7 +14,7 @@ import { samplerContext, samplerOutput } from './rust-sampler';
 import { estimateBeat, type Peaks } from '@/lib/dj/waveform';
 import { DEFAULT_DJ_SETTINGS, type DjSettings } from '@/lib/dj/settings';
 import { beatIndexAt, constantGrid, reconcileGrid, suggestCues, suggestCuesByEnergy, crossfaderGains, matchRate, nearestBeatMs, phaseCorrection, planMix, shiftCamelot,
-  type MixPlan, type MixSide, type Region } from '@/lib/dj/music';
+  rhythmBeats, type MixPlan, type MixSide, type Region } from '@/lib/dj/music';
 
 export type DjTrack = {
   id: string;
@@ -76,6 +76,16 @@ export type DeckState = {
   sampleBeat: boolean;
   /** LOOP on the sampler: a pad repeats on the beat until it is pressed again. */
   sampleLoop: boolean;
+  /** MANUAL on the sampler: every hit stays where it fell in the loop and comes back each round, like a launchpad. */
+  sampleManual: boolean;
+  /** What Manual has recorded: which pad, on which beat of the loop. */
+  sampleHits: { slot: number; beat: number }[];
+  /** DECK on the sampler: this deck's pads sound through its own channel (fader, crossfader, headset) instead of straight to the master. */
+  sampleDeck: boolean;
+  /** What Beat snaps a pad to: a beat, a half or a quarter of one. */
+  sampleSnap: number;
+  /** The loop length under the pads was set by the engine (from the song or the sound), not by hand. */
+  loopSizeAuto: boolean;
   fxBeat: boolean;
   /** A loop's In point, waiting for its Out. */
   loopIn: number | null;
@@ -86,11 +96,14 @@ export type DeckState = {
   loopSize: number;
 };
 
+/** The loop lengths, in beats, the dots under the pads can show. */
+const SAMPLE_RHYTHMS = [1, 2, 4, 8, 16, 32];
+
 const blank = (keyLock: boolean): DeckState => ({
   track: null, status: 'empty', progress: 0, playing: false, duration: 0, tempo: 0, tempoRange: DEFAULT_DJ_SETTINGS.tempoRange, keyLock, synced: false,
   bpm: null, listedBpm: null, lufs: null, autoGainDb: 0, autoEq: null, estimated: false, camelot: null, standardKey: null, beatsMs: [], downbeatsMs: [], vocals: null,
   startMs: 0, endMs: 0, peaks: null, cue: 0, hotCues: Array(8).fill(null), loop: null, gain: 0,
-  eq: { high: 0, mid: 0, low: 0 }, filter: 0, volume: .85, effect: null, effectAmount: .5, effectX: .5, padMode: 'cues', vinyl: true, slip: false, quant: true, sampleBeat: true, sampleLoop: false, fxBeat: true, loopIn: null, tapped: false, pfl: false, loopSize: 4,
+  eq: { high: 0, mid: 0, low: 0 }, filter: 0, volume: .85, effect: null, effectAmount: .5, effectX: .5, padMode: 'cues', vinyl: true, slip: false, quant: true, sampleBeat: true, sampleLoop: false, sampleManual: false, sampleHits: [], sampleDeck: false, sampleSnap: 1, loopSizeAuto: false, fxBeat: true, loopIn: null, tapped: false, pfl: false, loopSize: 4,
 });
 
 const db = (value: number) => 10 ** (value / 20);
@@ -208,8 +221,226 @@ export class DjDeck extends Emitter {
   setVinyl(vinyl: boolean) { this.patch({ vinyl }); }
   setSlip(slip: boolean) { if (!slip) this.slipLoop = null; this.patch({ slip }); }
   setQuant(quant: boolean) { this.patch({ quant }); }
-  setSampleBeat(sampleBeat: boolean) { this.patch({ sampleBeat }); }
-  setSampleLoop(sampleLoop: boolean) { this.patch({ sampleLoop }); }
+  /** Beat decides how a recorded pattern keeps time, so a pattern made the other way is let go. */
+  setSampleBeat(sampleBeat: boolean) {
+    if (sampleBeat === this.state.sampleBeat) return;
+    this.clearSamplePattern();
+    this.patch({ sampleBeat });
+    this.followSongRhythm();
+  }
+
+  /**
+   * Beat on: the loop under the pads takes its length from the song on this deck, the 4, 8 or 16
+   * beats its own rhythm takes to come round. Left alone under a running deck loop (it would
+   * change with it) or pads already repeating.
+   */
+  private followSongRhythm() {
+    const s = this.state;
+    if (!s.sampleBeat || s.status !== 'ready' || s.loop || !s.peaks || this.repeats.length || this.pattern) return;
+    const rate = s.peaks.seconds > 0 ? s.peaks.low.length / s.peaks.seconds : 0;
+    if (rate) this.setLoopSize(rhythmBeats(s.beatsMs, s.peaks.low, s.peaks.high, rate), true);
+  }
+  /** A beat, a half or a quarter: finer for hi-hats and for rhythms in six. */
+  setSampleSnap(sampleSnap: number) { this.patch({ sampleSnap: [1, .5, .25].includes(sampleSnap) ? sampleSnap : 1 }); }
+
+  /** Takes recorded hits out of the pattern; the rest keep playing in place. */
+  private dropSampleHits(drop: (hit: { slot: number; beat: number }, index: number) => boolean) {
+    const hits = this.state.sampleHits, gone = hits.filter(drop);
+    if (!gone.length) return;
+    const left = hits.filter((hit, i) => !drop(hit, i));
+    if (!left.length) { this.clearSamplePattern(); return; }
+    this.repeats = this.repeats.filter(r => !r.manual || !gone.some(hit => hit.slot === r.slot && hit.beat === r.beat));
+    this.patch({ sampleHits: left });
+    const p = this.pattern;
+    if (!p || !this.samples) return;
+    // A pattern on its own clock repeats as sounds left running: a pad's are stopped and its other hits started again in place.
+    const time = now();
+    for (const slot of new Set(gone.map(hit => hit.slot))) {
+      this.samples.stop(slot);
+      for (const hit of left) {
+        if (hit.slot !== slot) continue;
+        const round = p.size * p.beat, since = time - (p.start + hit.beat * p.beat);
+        this.samples.loop(slot, time + (round - ((since % round) + round) % round) % round, p.beat, p.size, this.sampleRoute());
+      }
+    }
+  }
+  /** A dot under the pads: the hits recorded from one beat of the loop up to another go. */
+  removeSampleHits(from: number, to: number) { this.dropSampleHits(hit => hit.beat >= from && hit.beat < to); }
+  /** The last hit recorded goes. */
+  undoSampleHit() { const last = this.state.sampleHits.length - 1; this.dropSampleHits((_, i) => i === last); }
+  setSampleDeck(sampleDeck: boolean) { this.patch({ sampleDeck }); }
+  private sampleRoute() { return this.state.sampleDeck ? this.index : undefined; }
+  /** Loop and Manual are the two ways to repeat a pad: one on, the other off. */
+  setSampleLoop(sampleLoop: boolean) {
+    if (sampleLoop) this.setSampleManual(false);
+    this.patch({ sampleLoop });
+  }
+  setSampleManual(sampleManual: boolean) {
+    if (sampleManual === this.state.sampleManual) return;
+    this.clearSamplePattern();
+    // A pad Loop left repeating could not be stopped from its pad under Manual.
+    this.repeats.forEach(r => this.samples?.hold(r.slot, false));
+    this.repeats = [];
+    this.patch(sampleManual ? { sampleManual, sampleLoop: false } : { sampleManual });
+  }
+
+  /** The loop Manual records into: when it began, a beat's length then, and its length in beats. */
+  private pattern: { start: number; beat: number; size: number } | null = null;
+
+  /** Silences and forgets what Manual recorded. */
+  clearSamplePattern() {
+    if (!this.pattern && !this.repeats.some(r => r.manual)) return;
+    if (this.pattern) new Set(this.state.sampleHits.map(hit => hit.slot)).forEach(slot => this.samples?.stop(slot));
+    this.pattern = null;
+    this.repeats = this.repeats.filter(r => !r.manual);
+    this.patch({ sampleHits: [] });
+  }
+
+  /**
+   * Pads that repeat with the music (Beat on): which pad, on which beat of the loop, and the grid
+   * beat last sent. They are clocked by the deck's beat grid, not by time: they follow its tempo,
+   * stop with it and come back in place after a jump.
+   */
+  private repeats: { slot: number; beat: number; route: number | undefined; manual: boolean; sent: number }[] = [];
+  private lastGridBeat = 0;
+
+  private firstBar() { const downs = this.state.downbeatsMs; return downs.length ? Math.max(0, beatIndexAt(this.state.beatsMs, downs[0] + 5)) : 0; }
+  private sampleSize() { return SAMPLE_RHYTHMS.includes(this.state.loopSize) ? this.state.loopSize : 4; }
+
+  /** The deck's place on its grid in beats, counted from the first bar's one, so a loop starts on a one; null without a grid. */
+  private gridBeat(): number | null {
+    const beats = this.state.beatsMs;
+    if (beats.length < 4) return null;
+    const ms = this.position() * 1000, i = clamp(beatIndexAt(beats, ms), 0, beats.length - 1);
+    const length = i + 1 < beats.length ? beats[i + 1] - beats[i] : beats[i] - beats[i - 1];
+    return i - this.firstBar() + clamp((ms - beats[i]) / length, 0, 1);
+  }
+
+  /** Seconds until the deck reaches a grid beat, at the speed it is playing now. */
+  private secondsToGridBeat(target: number): number | null {
+    const seconds = this.gridSeconds(target);
+    return seconds == null ? null : (seconds - this.position()) / this.liveRate();
+  }
+
+  /** A grid beat's place in the song, in seconds. */
+  private gridSeconds(target: number): number | null {
+    const beats = this.state.beatsMs, at = target + this.firstBar(), i = Math.floor(at);
+    if (i < 0 || i >= beats.length) return null;
+    return (beats[i] + ((beats[i + 1] ?? beats[i]) - beats[i]) * (at - i)) / 1000;
+  }
+
+  /** Plays a pad for a grid beat still to come: by the clock, and by the beat's own place in the song. */
+  private playOnGridBeat(slot: number, target: number, wait: number, route: number | undefined) {
+    const seconds = this.gridSeconds(target);
+    this.samples?.play(slot, now() + Math.max(0, wait), route, seconds == null ? undefined : { deck: this.index, seconds });
+  }
+
+  /** Sends each repeating pad's next hit a moment before its beat. Called by the deck's clock. */
+  private tickSamples() {
+    if (!this.repeats.length || !this.samples || !this.state.playing || this.scrub || this.state.effect === 'reverse') return;
+    const here = this.gridBeat();
+    if (here == null) return;
+    // Back in the song (a loop, a cue, a jump): the same beats are due again.
+    if (here < this.lastGridBeat - .01) this.repeats.forEach(r => { r.sent = NaN; });
+    this.lastGridBeat = here;
+    const size = this.sampleSize();
+    for (const r of this.repeats) {
+      const beat = r.beat % size, target = beat + Math.ceil((here - beat) / size - 1e-6) * size;
+      if (Math.abs(target - r.sent) < 1e-3) continue;
+      const wait = this.secondsToGridBeat(target);
+      if (wait == null || wait > .15) continue;
+      r.sent = target;
+      this.playOnGridBeat(r.slot, target, wait, r.route);
+    }
+  }
+
+  /** A hit on the music's beat: once, or then repeating with it (Loop, or kept by Manual). False when there is no grid to follow. */
+  private hitOnGrid(slot: number, mode: 'once' | 'loop' | 'manual') {
+    const manual = mode === 'manual';
+    const here = this.gridBeat(), bank = this.samples;
+    if (here == null || !bank) return false;
+    // Always on a beat of the music: the one just struck when the hit is right on it (40 ms),
+    // otherwise the next. Nothing sounds between beats.
+    const unit = this.state.sampleSnap;
+    const last = Math.floor(here / unit) * unit, late = this.state.playing ? -(this.secondsToGridBeat(last) ?? 0) : 0;
+    const snapped = late <= .04 ? last : last + unit;
+    const size = this.sampleSize(), beat = ((snapped % size) + size) % size;
+    const wait = snapped > last ? this.secondsToGridBeat(snapped) ?? 0 : 0;
+    if (wait > 0) { this.playOnGridBeat(slot, snapped, wait, this.sampleRoute()); bank.arm(slot, wait); }
+    else bank.play(slot, 0, this.sampleRoute());
+    if (mode === 'once') return true;
+    if (manual) {
+      // Already there, or the loop is full: the hit is only heard.
+      if (this.state.sampleHits.length >= 48 || this.state.sampleHits.some(hit => hit.slot === slot && hit.beat === beat)) return true;
+      this.patch({ sampleHits: [...this.state.sampleHits, { slot, beat }] });
+    } else bank.hold(slot, true);
+    this.repeats.push({ slot, beat, route: this.sampleRoute(), manual, sent: snapped });
+    return true;
+  }
+
+  /** Where the recorded pattern is in its loop, in beats; null while nothing is recorded. */
+  samplePatternBeat(): number | null {
+    const p = this.pattern;
+    if (!p) return null;
+    const beats = (now() - p.start) / p.beat;
+    return ((beats % p.size) + p.size) % p.size;
+  }
+
+  /**
+   * The loop length a pad repeats over: the one under the pads. With Beat on it grows by itself
+   * to the first of 2, 4, 8… beats the sound fits in (not under a running deck loop, which would
+   * change with it).
+   */
+  private sampleLoopBeats(slot: number, beatSeconds: number) {
+    const size = SAMPLE_RHYTHMS.includes(this.state.loopSize) ? this.state.loopSize : 4;
+    const seconds = this.samples?.duration(slot) ?? 0;
+    const fit = Math.min(32, 2 ** Math.max(0, Math.ceil(Math.log2(seconds / beatSeconds - .02))));
+    if (!this.state.sampleBeat || this.state.loop || !(fit > size)) return size;
+    this.setLoopSize(fit, true);
+    return fit;
+  }
+
+  /** Manual: the hit sounds now and is added to the loop where it fell (on the nearest beat with Beat on). */
+  private recordSample(slot: number, bpm: number) {
+    const bank = this.samples;
+    if (!bank?.loaded(slot)) return;
+    // Beat on, over playing music: the pattern is the music's, bar for bar.
+    const started = this.repeats.some(r => r.manual);
+    if (!this.pattern && this.state.sampleBeat && (started || this.state.playing) && this.gridBeat() != null) {
+      if (!started) this.sampleLoopBeats(slot, 60 / bpm);
+      this.hitOnGrid(slot, 'manual');
+      return;
+    }
+    const time = now();
+    if (!this.pattern) {
+      const beat = 60 / bpm, size = this.sampleLoopBeats(slot, beat);
+      // Under a playing deck the pattern's one is the bar's one the dots count from.
+      const beats = this.state.beatsMs, ms = this.position() * 1000;
+      let into = 0;
+      if (this.state.playing && beats.length >= 4) {
+        const i = beatIndexAt(beats, ms), first = this.state.downbeatsMs.length ? beatIndexAt(beats, this.state.downbeatsMs[0] + 5) : 0;
+        const length = (beats[i + 1] ?? beats[i] + beat * 1000) - beats[i];
+        into = (((i - first) % size) + size) % size + clamp((ms - beats[i]) / length, 0, 1);
+      }
+      this.pattern = { start: time - into * beat, beat, size };
+    }
+    const p = this.pattern, place = this.samplePatternBeat() ?? 0;
+    let beat = place, at = 0, heard = false;
+    if (this.state.sampleBeat) {
+      const unit = this.state.sampleSnap, snapped = Math.round(place / unit) * unit, wait = (snapped - place) * p.beat;
+      beat = snapped % p.size;
+      // Just before the beat it waits for it; on or after, it sounds now and joins from the next round.
+      if (wait > .03) at = time + wait;
+      else { bank.play(slot, 0, this.sampleRoute()); heard = true; at = time + wait + p.size * p.beat; }
+    }
+    // Already there, or the loop is full: the hit is only heard.
+    if (this.state.sampleHits.length >= 12 || this.state.sampleHits.some(hit => hit.slot === slot && Math.abs(hit.beat - beat) < .05)) {
+      if (!heard) bank.play(slot, at, this.sampleRoute());
+      return;
+    }
+    bank.loop(slot, at, p.beat, p.size, this.sampleRoute());
+    this.patch({ sampleHits: [...this.state.sampleHits, { slot, beat }] });
+  }
   setFxBeat(fxBeat: boolean) { this.patch({ fxBeat }); this.applyMix(); }
 
   /**
@@ -255,13 +486,22 @@ export class DjDeck extends Emitter {
    */
   playSample(slot: number) {
     if (!this.samples) return;
+    const tempo = this.effectiveBpm();
+    if (this.state.sampleManual && tempo) { this.recordSample(slot, tempo); return; }
+    const held = this.repeats.findIndex(r => r.slot === slot && !r.manual);
+    if (held >= 0) { this.repeats.splice(held, 1); this.samples.hold(slot, false); return; }
     if (this.samples.looping(slot)) { this.samples.stop(slot); return; }
     const wait = this.state.sampleBeat && this.state.playing ? this.secondsToBeat() : null;
     const at = wait == null ? 0 : now() + wait;
     const bpm = this.effectiveBpm();
+    // Beat on, over playing music: the pad lands on the music's own beat, and with Loop repeats with it.
+    if (this.state.sampleBeat && this.state.playing && bpm && this.samples.loaded(slot) && this.gridBeat() != null) {
+      if (this.state.sampleLoop) this.sampleLoopBeats(slot, 60 / bpm);
+      if (this.hitOnGrid(slot, this.state.sampleLoop ? 'loop' : 'once')) return;
+    }
     // Over the loop length the dots under the pads show (one bar unless the DJ changed it).
-    if (this.state.sampleLoop && bpm) this.samples.loop(slot, at, 60 / bpm, this.state.loopSize);
-    else this.samples.play(slot, at);
+    if (this.state.sampleLoop && bpm) this.samples.loop(slot, at, 60 / bpm, this.sampleLoopBeats(slot, 60 / bpm), this.sampleRoute());
+    else this.samples.play(slot, at, this.sampleRoute());
   }
 
   private fxTimer: ReturnType<typeof setTimeout> | undefined;
@@ -356,7 +596,7 @@ export class DjDeck extends Emitter {
     this.correction = 0; this.nudge = 0; this.scrub = null;
     if (keep.effect && DECK_FX.includes(keep.effect)) this.setEffect(null);
     this.state = { ...blank(keep.keyLock), gain: keep.gain, eq: keep.eq, filter: keep.filter, volume: keep.volume,
-      effect: this.state.effect, effectAmount: keep.effectAmount, tempoRange: keep.tempoRange, effectX: keep.effectX, padMode: keep.padMode, vinyl: keep.vinyl, slip: keep.slip, quant: keep.quant, sampleBeat: keep.sampleBeat, sampleLoop: keep.sampleLoop, fxBeat: keep.fxBeat, pfl: keep.pfl, loopSize: keep.loopSize, track, status: 'loading', tempo: 0 };
+      effect: this.state.effect, effectAmount: keep.effectAmount, tempoRange: keep.tempoRange, effectX: keep.effectX, padMode: keep.padMode, vinyl: keep.vinyl, slip: keep.slip, quant: keep.quant, sampleBeat: keep.sampleBeat, sampleLoop: keep.sampleLoop, sampleManual: keep.sampleManual, sampleHits: keep.sampleHits, sampleDeck: keep.sampleDeck, sampleSnap: keep.sampleSnap, fxBeat: keep.fxBeat, pfl: keep.pfl, loopSize: keep.loopSize, track, status: 'loading', tempo: 0 };
     this.emit();
     this.writeRate();
     try {
@@ -370,6 +610,7 @@ export class DjDeck extends Emitter {
       const read = this.readAnalysis(analysis, track, durationMs, peaks);
       this.patch({ status: 'ready', progress: 1, duration: loaded.duration, peaks, ...read,
         cue: read.beatsMs.length ? read.beatsMs[0] / 1000 : 0 });
+      this.followSongRhythm();
       this.seek(this.state.cue);
       this.applyMix();
       this.onLoaded();
@@ -525,9 +766,10 @@ export class DjDeck extends Emitter {
   }
 
   /** The Size knob: a power of two of beats, from 1/16 to 64. */
-  setLoopSize(loopSize: number) {
-    if (loopSize === this.state.loopSize) return;
-    this.patch({ loopSize });
+  setLoopSize(loopSize: number, auto = false) {
+    if (loopSize === this.state.loopSize) { if (auto !== this.state.loopSizeAuto) this.patch({ loopSizeAuto: auto }); return; }
+    this.clearSamplePattern();
+    this.patch({ loopSize, loopSizeAuto: auto });
     const loop = this.state.loop;
     if (loop) this.patch({ loop: { start: loop.start, end: loop.start + loopSize * this.beatSeconds(), beats: loopSize } });
   }
@@ -544,7 +786,8 @@ export class DjDeck extends Emitter {
   resizeLoop(factor: .5 | 2) {
     const loopSize = clamp(this.state.loopSize * factor, 1 / 16, 64);
     if (loopSize === this.state.loopSize) return;
-    this.patch({ loopSize });
+    this.clearSamplePattern();
+    this.patch({ loopSize, loopSizeAuto: false });
     const loop = this.state.loop;
     if (loop) this.patch({ loop: { start: loop.start, end: loop.start + loopSize * this.beatSeconds(), beats: loopSize } });
   }
@@ -706,6 +949,7 @@ export class DjDeck extends Emitter {
 
   /** Called by the engine's clock. */
   tick(leader: DjDeck | null) {
+    this.tickSamples();
     const { loop, synced, playing } = this.state;
     if (this.scrub) return;
     const time = performance.now(), delta = time - this.lastTick;
@@ -781,6 +1025,7 @@ export class DjEngine extends Emitter {
     this.decks = [new DjDeck(0, () => this.replan(true)), new DjDeck(1, () => this.replan(true))];
     this.samples = new SampleBank(samplerContext(), samplerOutput());
     this.decks.forEach((deck, i) => { deck.samples = this.samples; deck.peer = this.decks[i === 0 ? 1 : 0]; });
+    this.decks.forEach((deck, i) => this.samples.send(i, samplerOutput(i) as unknown as AudioNode));
     this.state = { masterDeck: 0, crossfader: 0, volume: .9, headsetVolume: .8, headsetMix: 0, settings, auto: { enabled: false, mixing: false, progress: 0, outgoing: null, plan: null } };
     const page = window as { __CASSETT_SELFTEST__?: boolean; __CASSETT_ENGINE__?: DjEngine };
     if (page.__CASSETT_SELFTEST__) page.__CASSETT_ENGINE__ = this;

@@ -31,6 +31,11 @@ impl Library {
                track_id TEXT PRIMARY KEY, dir TEXT NOT NULL, made_at INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS analysis (
                track_id TEXT PRIMARY KEY, data TEXT NOT NULL, version INTEGER NOT NULL, made_at INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS playlists (
+               id INTEGER PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS playlist_tracks (
+               playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE, track_id TEXT NOT NULL,
+               position INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (playlist_id, track_id));
              PRAGMA foreign_keys = ON;",
         ).map_err(|e| e.to_string())?;
         // Rows read before tags came from lofty are read again once.
@@ -272,7 +277,13 @@ pub async fn library_known(library: State<'_, Library>) -> Result<Known, String>
         let rows = q.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?;
         Ok(rows.flatten().collect())
     };
-    Ok(Known { stems: list("SELECT track_id FROM stems")?, analysed: list("SELECT track_id FROM analysis")? })
+    // Only stems that are still there: older versions kept them in the cache, which the system clears.
+    let stems = {
+        let mut q = db.prepare("SELECT track_id, dir FROM stems").map_err(|e| e.to_string())?;
+        let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(|e| e.to_string())?;
+        rows.flatten().filter(|(_, dir)| Path::new(dir).is_dir()).map(|(id, _)| id).collect()
+    };
+    Ok(Known { stems, analysed: list("SELECT track_id FROM analysis")? })
 }
 
 /// Records that `track_id` has stems in `dir`, for its S tag and its next load.
@@ -281,6 +292,22 @@ pub fn remember_stems(app: &AppHandle, track_id: &str, dir: &Path) {
     let Ok(db) = library.0.lock() else { return };
     let _ = db.execute("INSERT OR REPLACE INTO stems (track_id, dir, made_at) VALUES (?1, ?2, ?3)", params![track_id, dir.to_string_lossy(), now()]);
     let _ = app.emit("library-known", ());
+}
+
+/// Forgets one song's stems and deletes their files.
+#[tauri::command]
+pub async fn stems_clear(app: AppHandle, track: String) -> Result<(), String> {
+    let dir: Option<String> = {
+        let library = app.state::<Library>();
+        let db = library.0.lock().map_err(|e| e.to_string())?;
+        let dir = db.query_row("SELECT dir FROM stems WHERE track_id = ?1", [&track], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
+        db.execute("DELETE FROM stems WHERE track_id = ?1", [&track]).map_err(|e| e.to_string())?;
+        dir
+    };
+    // Only a stem folder is ever removed, whatever the row says.
+    if let Some(dir) = dir.map(PathBuf::from).filter(|d| d.extension().is_some_and(|e| e == "htdemucs")) { let _ = std::fs::remove_dir_all(dir); }
+    let _ = app.emit("library-known", ());
+    Ok(())
 }
 
 pub fn forget_all_stems(app: &AppHandle) {
@@ -341,6 +368,99 @@ pub fn local_path(app: &AppHandle, id: &str) -> Option<PathBuf> {
     let path: String = app.state::<Library>().0.lock().ok()?
         .query_row("SELECT path FROM local_tracks WHERE id = ?1", [id], |r| r.get(0)).optional().ok()??;
     Some(PathBuf::from(path))
+}
+
+/// Playlists kept on this computer: any song the console can show, catalog or local, in the
+/// order it was added. Each row keeps the song as the page gave it.
+#[derive(Serialize)]
+pub struct Playlist { id: i64, name: String, tracks: i64 }
+
+#[tauri::command]
+pub async fn playlists_list(library: State<'_, Library>) -> Result<Vec<Playlist>, String> {
+    let db = library.0.lock().map_err(|e| e.to_string())?;
+    let mut query = db.prepare(
+        "SELECT p.id, p.name, (SELECT COUNT(*) FROM playlist_tracks t WHERE t.playlist_id = p.id) FROM playlists p ORDER BY p.name COLLATE NOCASE"
+    ).map_err(|e| e.to_string())?;
+    let rows = query.query_map([], |r| Ok(Playlist { id: r.get(0)?, name: r.get(1)?, tracks: r.get(2)? })).map_err(|e| e.to_string())?;
+    Ok(rows.flatten().collect())
+}
+
+fn playlist_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() { return Err("a playlist needs a name".into()); }
+    Ok(name.chars().take(120).collect())
+}
+
+#[tauri::command]
+pub async fn playlist_create(app: AppHandle, library: State<'_, Library>, name: String) -> Result<i64, String> {
+    let id = {
+        let db = library.0.lock().map_err(|e| e.to_string())?;
+        db.execute("INSERT INTO playlists (name, created_at) VALUES (?1, ?2)", params![playlist_name(&name)?, now()]).map_err(|e| e.to_string())?;
+        db.last_insert_rowid()
+    };
+    let _ = app.emit("playlists", ());
+    Ok(id)
+}
+
+#[tauri::command]
+pub async fn playlist_rename(app: AppHandle, library: State<'_, Library>, id: i64, name: String) -> Result<(), String> {
+    library.0.lock().map_err(|e| e.to_string())?
+        .execute("UPDATE playlists SET name = ?2 WHERE id = ?1", params![id, playlist_name(&name)?]).map_err(|e| e.to_string())?;
+    let _ = app.emit("playlists", ());
+    Ok(())
+}
+
+/// Forgets a playlist. Its songs, their files and downloads are not touched.
+#[tauri::command]
+pub async fn playlist_delete(app: AppHandle, library: State<'_, Library>, id: i64) -> Result<(), String> {
+    {
+        let db = library.0.lock().map_err(|e| e.to_string())?;
+        db.execute("DELETE FROM playlist_tracks WHERE playlist_id = ?1", [id]).map_err(|e| e.to_string())?;
+        db.execute("DELETE FROM playlists WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
+    }
+    let _ = app.emit("playlists", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn playlist_tracks(library: State<'_, Library>, id: i64) -> Result<Vec<serde_json::Value>, String> {
+    let db = library.0.lock().map_err(|e| e.to_string())?;
+    let mut query = db.prepare("SELECT data FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY position").map_err(|e| e.to_string())?;
+    let rows = query.query_map([id], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+    Ok(rows.flatten().filter_map(|data| serde_json::from_str(&data).ok()).collect())
+}
+
+/// Adds songs at the end; one already in the playlist stays where it is. Returns how many went in.
+#[tauri::command]
+pub async fn playlist_add(app: AppHandle, library: State<'_, Library>, id: i64, tracks: Vec<serde_json::Value>) -> Result<usize, String> {
+    let added = {
+        let db = library.0.lock().map_err(|e| e.to_string())?;
+        let known: i64 = db.query_row("SELECT COUNT(*) FROM playlists WHERE id = ?1", [id], |r| r.get(0)).map_err(|e| e.to_string())?;
+        if known == 0 { return Err("no such playlist".into()); }
+        let mut next: i64 = db.query_row("SELECT COALESCE(MAX(position), 0) FROM playlist_tracks WHERE playlist_id = ?1", [id], |r| r.get(0)).map_err(|e| e.to_string())?;
+        let mut added = 0;
+        for track in tracks {
+            let Some(track_id) = track.get("id").and_then(|v| v.as_str()).filter(|v| !v.is_empty()) else { continue };
+            next += 1;
+            added += db.execute("INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position, data) VALUES (?1, ?2, ?3, ?4)",
+                params![id, track_id, next, track.to_string()]).map_err(|e| e.to_string())?;
+        }
+        added
+    };
+    let _ = app.emit("playlists", ());
+    Ok(added)
+}
+
+#[tauri::command]
+pub async fn playlist_remove(app: AppHandle, library: State<'_, Library>, id: i64, track_ids: Vec<String>) -> Result<(), String> {
+    {
+        let db = library.0.lock().map_err(|e| e.to_string())?;
+        for track_id in track_ids {
+            db.execute("DELETE FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2", params![id, track_id]).map_err(|e| e.to_string())?;
+        }
+    }
+    let _ = app.emit("playlists", ());
+    Ok(())
 }
 
 #[cfg(test)]

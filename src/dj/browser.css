@@ -24,7 +24,23 @@
 .dj-table__row:hover .dj-row-download, .dj-table__row:hover .dj-row-analyse, .dj-table__row[data-selected="true"] .dj-row-download,
 .dj-table__row[data-selected="true"] .dj-row-analyse { opacity: 1; }
 .dj-row-download:hover, .dj-row-analyse:hover { color: var(--dj-a); }
-.dj-row-progress { display: inline-flex; color: var(--dj-a); }
+.dj-row-progress { all: unset; display: inline-flex; color: var(--dj-a); cursor: pointer; }
+.dj-row-progress:hover { color: var(--dj-text, #fff); }
+.dj-row-download[data-paused] { opacity: 1; color: var(--dj-a); font-size: 9px; }
+.dj-source-name { width: 100%; margin-top: 6px; height: 28px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--dj-a); background: #151618; color: #fff; font-size: 12px; outline: none; }
+.dj-browser--desktop .dj-browser__tree button[data-playlist-drop][data-drop-over] { background: color-mix(in srgb, #35e06f 18%, transparent); }
+
+/* The right-click menu. */
+.dj-menu { position: fixed; z-index: 1100; min-width: 190px; max-width: 300px; max-height: 70vh; overflow-y: auto; padding: 5px; border-radius: 8px;
+  background: #1d1f22; border: 1px solid #33363b; box-shadow: 0 12px 34px rgba(0, 0, 0, .55); font-size: 12px; color: #e8e8e8; }
+.dj-menu button { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 10px; border-radius: 5px; cursor: default; }
+.dj-menu button:hover:not(:disabled), .dj-menu button[data-open] { background: var(--dj-a, #35e06f); color: #111; }
+.dj-menu button:disabled { opacity: .4; }
+.dj-menu button[data-danger]:not(:hover) { color: #ff8a8a; }
+.dj-menu__label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dj-menu__hint { flex: none; font-size: 10px; opacity: .6; font-variant-numeric: tabular-nums; }
+.dj-menu__more { flex: none; font-size: 9px; opacity: .7; }
+.dj-menu hr { height: 1px; margin: 4px 6px; border: 0; background: #33363b; }
 .dj-table__group { padding: 10px 8px 4px; color: var(--dj-muted); font-size: 11px; font-weight: 600; }
 
 /* Stems under each deck: a section of the console's own kind, as short as it can be. */
@@ -104,3 +120,11 @@ body[data-dragging], body[data-dragging] * { cursor: grabbing !important; user-s
 .dj-analyse { min-width: 58px; }
 .dj-analyse[data-done] { color: var(--dj-a); }
 .dj-analyse[data-running] { color: var(--dj-text); opacity: 1; font-variant-numeric: tabular-nums; }
+
+/* Stems or the original song; pause and clear. */
+.dj-stems__switch { flex: none; min-width: 58px; height: 26px; padding: 0 8px; border-radius: 6px; font-size: 11px; font-weight: 700; background: var(--dj-a); color: #111; }
+.dj-stems__switch[data-original] { background: var(--dj-raised); color: #fff; box-shadow: inset 0 0 0 1px var(--dj-a); }
+.dj-stems__parts[data-off] { opacity: .35; pointer-events: none; }
+.dj-stems__all[data-danger] { background: #ff6b6b; color: #111; }
+.dj-stems__track[data-paused] span { background: var(--dj-muted); }
+.dj-stems__progress .dj-stems__all { font-size: 9px; }

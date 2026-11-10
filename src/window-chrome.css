@@ -46,3 +46,11 @@ html[dir="rtl"][data-chrome="mac"] .app-container { height: calc(100vh - 48px); 
 html[data-chrome="windows"] .window-chrome__grip { display: none; }
 /* macOS, DJ console: the band above it (where the window buttons sit) is all drag area. */
 html[data-chrome="mac"] body:has(.dj) .window-chrome { height: var(--chrome-line); }
+
+/* DJ Studio beside Back and Forward (the web's own button, smaller): always there, connection or not.
+   On macOS it has to end inside the 260px sidebar, so it is the turntable and "DJ". */
+.window-chrome__dj { display: inline-flex; margin-left: 10px; }
+.window-chrome__dj .dj-cta { height: 28px; gap: 5px; padding: 0 10px 0 4px; font-size: 12px; }
+.window-chrome__dj .dj-cta__deck { width: 22px; height: 22px; }
+.window-chrome__dj .dj-cta__label-text { font-size: 0; }
+.window-chrome__dj .dj-cta__label-text::after { content: "DJ"; font-size: 12px; }

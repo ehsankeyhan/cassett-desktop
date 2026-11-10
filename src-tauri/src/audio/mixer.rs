@@ -25,6 +25,8 @@ pub enum Command {
     /// The song at the stems' rate, and its stems.
     Stems(usize, Arc<Pcm>, Box<[Arc<Pcm>; STEMS]>),
     StemGains(usize, [f32; STEMS]),
+    /// The song as it was loaded, in place of its stems.
+    Original(usize, Arc<Pcm>),
     Unload(usize),
     Play(usize, u64),
     Pause(usize, u64),
@@ -49,8 +51,12 @@ pub enum Command {
     /// The sampler: a sound by id, a hit after a delay in seconds, a stop, and its level.
     SampleLoad(u32, Arc<Track>),
     /// A sound by id after a delay in seconds; with a period, it starts again every period, in time.
-    SamplePlay(u32, f32, Option<f32>),
+    /// With a deck, it joins that deck's channel before its fader; otherwise the master.
+    /// With a cue (a deck and a place in its song, in seconds) it sounds when that deck gets there.
+    SamplePlay(u32, f32, Option<f32>, Option<usize>, Option<(usize, f64)>),
     SampleStop(u32),
+    /// A sound's own level, under the sampler's.
+    SampleGain(u32, f32),
     SampleVolume(f32),
     Limiter(bool),
     HeadsetVolume(f32),
@@ -133,13 +139,17 @@ const SAMPLE_SOUNDS: usize = 64;
 const SAMPLE_VOICES: usize = 16;
 
 #[derive(Clone, Copy)]
-struct Hit { sound: usize, wait: u64, pos: f64, period: u64, elapsed: u64 }
+struct Hit { cue: Option<(usize, f64)>, life: u64, id: u32, sound: usize, wait: u64, pos: f64, period: u64, elapsed: u64, route: usize, gain: f32 }
+/// A hit's route: deck 0, deck 1, or the master.
+const TO_MASTER: usize = 2;
 
 pub struct Mixer {
     /// Audio rendered ahead of the device: positions are reported this far back, as heard.
     pub lead_seconds: f64,
     sounds: Vec<Option<(u32, Arc<Track>)>>,
     hits: [Option<Hit>; SAMPLE_VOICES],
+    /// Each sound's own level by id (0: free), kept apart from the sounds so it can arrive first.
+    sound_gains: [(u32, f32); SAMPLE_SOUNDS],
     sample_gain: Smooth,
     decks: [Channel; 2],
     rate: u32,
@@ -158,7 +168,7 @@ impl Mixer {
     pub fn new(rate: u32, commands: rtrb::Consumer<Command>, trash: rtrb::Producer<Trash>, meters: Arc<Meters>) -> Self {
         Self {
             lead_seconds: 0.0,
-            sounds: vec![None; SAMPLE_SOUNDS], hits: [None; SAMPLE_VOICES], sample_gain: Smooth::new(0.64, 0.01, rate),
+            sounds: vec![None; SAMPLE_SOUNDS], hits: [None; SAMPLE_VOICES], sound_gains: [(0, 1.0); SAMPLE_SOUNDS], sample_gain: Smooth::new(0.64, 0.01, rate),
             decks: [Channel::new(rate), Channel::new(rate)], rate,
             master: Smooth::new(0.81, 0.01, rate), limiter_on: true, limiter: Limiter::new(rate),
             headset_out: Smooth::new(0.64, 0.01, rate), headset_cue: Smooth::new(1.0, 0.01, rate), headset_master: Smooth::new(0.0, 0.01, rate),
@@ -215,6 +225,10 @@ impl Mixer {
                     self.retire(old);
                 }
                 Command::StemGains(d, gains) => self.decks[d].voice.set_stem_gains(gains),
+                Command::Original(d, track) => {
+                    let old = self.decks[d].voice.detach_stems(track);
+                    self.retire(old);
+                }
                 Command::Unload(d) => {
                     let old = self.decks[d].voice.unload();
                     self.retire(old);
@@ -259,13 +273,21 @@ impl Mixer {
                         if let Some((_, old)) = self.sounds[slot].replace((id, sound)) { self.throw(Trash::Sound(old)); }
                     }
                 }
-                Command::SamplePlay(id, delay, period) => {
+                Command::SamplePlay(id, delay, period, deck, cue) => {
                     let sound = self.sounds.iter().position(|s| s.as_ref().is_some_and(|(i, _)| *i == id));
                     let free = self.hits.iter().position(Option::is_none);
                     if let (Some(sound), Some(free)) = (sound, free) {
                         let period = period.map_or(0, |p| (p.max(0.05) * self.rate as f32) as u64);
-                        self.hits[free] = Some(Hit { sound, wait: (delay.max(0.0) * self.rate as f32) as u64, pos: 0.0, period, elapsed: 0 });
+                        // A timed hit is aimed at a beat as it is heard, which is `lead_seconds` after it is made.
+                        let lead = if delay > 0.0 { (self.lead_seconds * self.rate as f64) as u64 } else { 0 };
+                        self.hits[free] = Some(Hit { sound, wait: ((delay.max(0.0) * self.rate as f32) as u64).saturating_sub(lead), pos: 0.0, period, elapsed: 0, route: deck.map_or(TO_MASTER, |d| d.min(1)),
+                            cue, life: self.rate as u64, id, gain: self.sound_gains.iter().find(|(i, _)| *i == id).map_or(1.0, |(_, g)| *g) });
                     }
+                }
+                Command::SampleGain(id, gain) => {
+                    let place = self.sound_gains.iter().position(|(i, _)| *i == id).or_else(|| self.sound_gains.iter().position(|(i, _)| *i == 0));
+                    if let Some(place) = place { self.sound_gains[place] = (id, gain); }
+                    for hit in self.hits.iter_mut().flatten() { if hit.id == id { hit.gain = gain; } }
                 }
                 Command::SampleStop(id) => {
                     for hit in &mut self.hits {
@@ -289,6 +311,25 @@ impl Mixer {
         while done < total {
             let frames = (total - done).min(BLOCK);
             let rate = self.rate;
+            // A hit cued to a place in a deck's song starts in the block where the deck reaches it,
+            // on the very frame: both are written side by side, so they are heard together.
+            for slot in &mut self.hits {
+                let Some(hit) = slot else { continue };
+                let Some((d, seconds)) = hit.cue else { continue };
+                let voice = &self.decks[d].voice;
+                let speed = voice.speed();
+                let ahead = if speed > 0.01 { (seconds - voice.position_seconds()) / speed * rate as f64 } else { f64::MAX };
+                if ahead < frames as f64 {
+                    // Already past by more than a moment (the deck jumped): not this time.
+                    if ahead < -0.05 * rate as f64 { *slot = None; continue; }
+                    hit.wait = ahead.max(0.0) as u64;
+                    hit.cue = None;
+                } else {
+                    // The deck stopped or went elsewhere before getting there.
+                    hit.life = hit.life.saturating_sub(frames as u64);
+                    if hit.life == 0 { *slot = None; }
+                }
+            }
             for deck in &mut self.decks {
                 deck.update_filters(frames, rate);
                 let Channel { voice, block, .. } = deck;
@@ -296,6 +337,31 @@ impl Mixer {
             }
             for i in 0..frames {
                 let (mut bus, mut cue_bus) = ([0f32; 2], [0f32; 2]);
+                // The sampler first: a hit sent through a deck joins that deck before its fader.
+                let mut sampled = [[0f32; 2]; 3];
+                let sampler = self.sample_gain.next();
+                for slot in &mut self.hits {
+                    let Some(hit) = slot else { continue };
+                    if hit.cue.is_some() { continue; }
+                    if hit.wait > 0 { hit.wait -= 1; continue; }
+                    let Some((_, sound)) = &self.sounds[hit.sound] else { *slot = None; continue };
+                    // A loop restarts on its own clock, so it stays on the beat whatever the sound's length.
+                    if hit.period > 0 {
+                        if hit.elapsed >= hit.period { hit.elapsed = 0; hit.pos = 0.0; }
+                        hit.elapsed += 1;
+                    }
+                    let at = hit.pos as usize * 2;
+                    if at + 1 >= sound.samples.len() { if hit.period == 0 { *slot = None; } continue; }
+                    // A few milliseconds of fade at the loop's seam, so it does not click.
+                    let seam = if hit.period > 0 {
+                        let left = hit.period.saturating_sub(hit.elapsed) as f32;
+                        (left / (self.rate as f32 * 0.003)).min(1.0)
+                    } else { 1.0 };
+                    let level = sampler * seam * hit.gain;
+                    sampled[hit.route][0] += sound.samples[at] * level;
+                    sampled[hit.route][1] += sound.samples[at + 1] * level;
+                    hit.pos += sound.rate as f64 / self.rate as f64;
+                }
                 for (d, deck) in self.decks.iter_mut().enumerate() {
                     let trim = deck.trim.next();
                     let mut signal = [deck.block[i * 2] * trim, deck.block[i * 2 + 1] * trim];
@@ -315,7 +381,7 @@ impl Mixer {
                     }
                     let (channel, output, send) = (deck.channel.next(), deck.output.next(), deck.cue.next());
                     for c in 0..2 {
-                        let at_pre = signal[c] * dry + pre[c];
+                        let at_pre = signal[c] * dry + pre[c] + sampled[d][c];
                         peaks[4 + d] = peaks[4 + d].max(at_pre.abs());
                         let at_channel = at_pre * channel;
                         peaks[d] = peaks[d].max(at_channel.abs());
@@ -323,27 +389,8 @@ impl Mixer {
                         cue_bus[c] += at_pre * send;
                     }
                 }
-                let sampler = self.sample_gain.next();
-                for slot in &mut self.hits {
-                    let Some(hit) = slot else { continue };
-                    if hit.wait > 0 { hit.wait -= 1; continue; }
-                    let Some((_, sound)) = &self.sounds[hit.sound] else { *slot = None; continue };
-                    // A loop restarts on its own clock, so it stays on the beat whatever the sound's length.
-                    if hit.period > 0 {
-                        if hit.elapsed >= hit.period { hit.elapsed = 0; hit.pos = 0.0; }
-                        hit.elapsed += 1;
-                    }
-                    let at = hit.pos as usize * 2;
-                    if at + 1 >= sound.samples.len() { if hit.period == 0 { *slot = None; } continue; }
-                    // A few milliseconds of fade at the loop's seam, so it does not click.
-                    let seam = if hit.period > 0 {
-                        let left = hit.period.saturating_sub(hit.elapsed) as f32;
-                        (left / (self.rate as f32 * 0.003)).min(1.0)
-                    } else { 1.0 };
-                    bus[0] += sound.samples[at] * sampler * seam;
-                    bus[1] += sound.samples[at + 1] * sampler * seam;
-                    hit.pos += sound.rate as f64 / self.rate as f64;
-                }
+                bus[0] += sampled[TO_MASTER][0];
+                bus[1] += sampled[TO_MASTER][1];
                 let volume = self.master.next();
                 let mut out = [bus[0] * volume, bus[1] * volume];
                 if self.limiter_on { out = self.limiter.process(out); }
@@ -416,6 +463,39 @@ mod tests {
             c.extend(b.iter().step_by(2));
         }
         (m, c)
+    }
+
+    /// A sampler hit cued to a place in a deck's song is heard on the same frame as the song's
+    /// own sound there, at any tempo.
+    #[test]
+    fn a_cued_sample_lands_on_the_decks_beat() {
+        let click_at = |seconds: f64, length: f64| {
+            let mut samples = vec![0f32; (length * RATE as f64) as usize * 2];
+            let at = (seconds * RATE as f64) as usize * 2;
+            samples[at] = 0.9;
+            samples[at + 1] = 0.9;
+            Track { samples, rate: RATE }
+        };
+        let loudest = |signal: &[f32]| signal.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).map(|(i, _)| i as i64).unwrap();
+        for rate in [1.0, 1.25, 0.8] {
+            // The song's own click, a second in.
+            let (mut mixer, mut tx, ..) = rig();
+            tx.push(Command::Attach(0, Arc::new(Pcm::from_track(&click_at(1.0, 3.0))), 1)).ok();
+            tx.push(Command::Rate(0, rate, false)).ok();
+            tx.push(Command::Play(0, 2)).ok();
+            let song = loudest(&run(&mut mixer, 2.0).0);
+            // A silent song, and the sampler's click cued to the same place a moment before.
+            let (mut mixer, mut tx, ..) = rig();
+            tx.push(Command::Attach(0, Arc::new(Pcm::from_track(&Track { samples: vec![0.0; RATE as usize * 6], rate: RATE })), 1)).ok();
+            tx.push(Command::Rate(0, rate, false)).ok();
+            tx.push(Command::Play(0, 2)).ok();
+            tx.push(Command::SampleLoad(7, Arc::new(click_at(0.0, 0.1)))).ok();
+            let mut heard = run(&mut mixer, 0.6).0;
+            tx.push(Command::SamplePlay(7, 0.0, None, None, Some((0, 1.0)))).ok();
+            heard.extend(run(&mut mixer, 1.4).0);
+            let sample = loudest(&heard);
+            assert!((song - sample).abs() <= 8, "rate {rate}: song click at {song}, sample at {sample}");
+        }
     }
 
     fn hz(signal: &[f32]) -> f64 {

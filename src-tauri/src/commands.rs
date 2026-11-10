@@ -13,6 +13,13 @@ pub struct AudioState {
     pub loads: [AtomicU64; 2],
     /// The file each deck's song came from, for stem separation.
     pub sources: Mutex<[Option<std::path::PathBuf>; 2]>,
+    /// Where each deck's song came from (as the page named it): the copy in `sources` is in the
+    /// system's cache folder, which the system may empty at any time, and can be fetched again.
+    pub origins: Mutex<[Option<String>; 2]>,
+    /// Each deck's song as it was loaded and, once attached, its stems (with their sum): what the
+    /// stem panel switches between.
+    pub originals: Mutex<[Option<Arc<decode::Pcm>>; 2]>,
+    pub stem_sets: Mutex<[Option<crate::stems::StemSet>; 2]>,
     /// The newest page listening for reports: an older one's sender stops.
     pub reports: Arc<AtomicU64>,
     /// Where what the page asks for meets what the controller has already done (`desk.rs`).
@@ -21,7 +28,7 @@ pub struct AudioState {
 
 impl AudioState {
     pub fn new(engine: Engine) -> Self {
-        Self { engine: Arc::new(Mutex::new(engine)), loads: Default::default(), sources: Mutex::default(), reports: Arc::default(), desk: Arc::default() }
+        Self { engine: Arc::new(Mutex::new(engine)), loads: Default::default(), sources: Mutex::default(), origins: Mutex::default(), originals: Mutex::default(), stem_sets: Mutex::default(), reports: Arc::default(), desk: Arc::default() }
     }
 }
 
@@ -82,6 +89,9 @@ pub fn audio_send(state: State<AudioState>, message: Message) -> Result<(), Stri
 /// controller message the page was in the middle of handling, or 0.
 #[tauri::command]
 pub fn audio_send_many(state: State<AudioState>, messages: Vec<Message>, seen: Option<Vec<u64>>, during: Option<Vec<u64>>) -> Result<(), String> {
+    for message in &messages {
+        if let Message::Unload { deck } = message { forget_song(&state, *deck); }
+    }
     // The desk first, then the engine: the MIDI thread takes them in the same order.
     let mut desk = state.desk.lock().map_err(|e| e.to_string())?;
     let mut engine = state.engine.lock().map_err(|e| e.to_string())?;
@@ -94,6 +104,12 @@ pub fn audio_send_many(state: State<AudioState>, messages: Vec<Message>, seen: O
         }
     }
     first_error.map_or(Ok(()), Err)
+}
+
+/// Lets go of what a deck's stem switch was holding.
+fn forget_song(state: &AudioState, deck: usize) {
+    if let Ok(mut originals) = state.originals.lock() { if let Some(slot) = originals.get_mut(deck) { *slot = None; } }
+    if let Ok(mut sets) = state.stem_sets.lock() { if let Some(slot) = sets.get_mut(deck) { *slot = None; } }
 }
 
 fn send_one(engine: &mut Engine, message: Message) -> Result<(), String> {
@@ -141,9 +157,17 @@ fn send_one(engine: &mut Engine, message: Message) -> Result<(), String> {
 pub async fn sampler_load(state: State<'_, AudioState>, id: u32, rate: u32, samples: Vec<f32>) -> Result<(), String> {
     state.engine.lock().map_err(|e| e.to_string())?.send(Command::SampleLoad(id, Arc::new(decode::Track { samples, rate })))
 }
+/// The beat a sampler hit is meant for: when this deck reaches this place in its song.
+#[derive(Deserialize)]
+pub struct SampleCue { deck: usize, seconds: f64 }
+
 #[tauri::command]
-pub fn sampler_play(state: State<AudioState>, id: u32, delay: f32, period: Option<f32>) -> Result<(), String> {
-    state.engine.lock().map_err(|e| e.to_string())?.send(Command::SamplePlay(id, delay, period))
+pub fn sampler_play(state: State<AudioState>, id: u32, delay: f32, period: Option<f32>, deck: Option<usize>, cue: Option<SampleCue>) -> Result<(), String> {
+    state.engine.lock().map_err(|e| e.to_string())?.send(Command::SamplePlay(id, delay, period, deck.filter(|d| *d < 2), cue.filter(|c| c.deck < 2).map(|c| (c.deck, c.seconds))))
+}
+#[tauri::command]
+pub fn sampler_gain(state: State<AudioState>, id: u32, value: f32) -> Result<(), String> {
+    state.engine.lock().map_err(|e| e.to_string())?.send(Command::SampleGain(id, value.clamp(0.0, 1.0)))
 }
 #[tauri::command]
 pub fn sampler_stop(state: State<AudioState>, id: u32) -> Result<(), String> {
@@ -212,6 +236,7 @@ pub fn release(state: &AudioState) {
     // The next console counts controller messages from nothing: so does the desk.
     if let Ok(mut desk) = state.desk.lock() { *desk = Default::default(); }
     for load in &state.loads { load.fetch_add(1, SeqCst); }
+    for deck in 0..2 { forget_song(state, deck); }
     if let Ok(mut engine) = state.engine.lock() { engine.release(); }
 }
 
@@ -234,6 +259,7 @@ pub async fn deck_load(app: tauri::AppHandle, state: State<'_, AudioState>, deck
     if deck > 1 { return Err("no such deck".into()); }
     let token = state.loads[deck].fetch_add(1, SeqCst) + 1;
     let current = |state: &AudioState| state.loads[deck].load(SeqCst) == token;
+    let origin = source.clone();
     let local = crate::downloads::local_file(&app, &source);
     let bytes = if let Some(file) = local {
         std::fs::read(file).map_err(|e| e.to_string())?
@@ -262,6 +288,7 @@ pub async fn deck_load(app: tauri::AppHandle, state: State<'_, AudioState>, deck
     // Kept for the stem worker, which reads a file.
     let kept = crate::stems::keep_source(&app, deck, &bytes);
     if let Ok(mut sources) = state.sources.lock() { sources[deck] = kept; }
+    if let Ok(mut origins) = state.origins.lock() { origins[deck] = Some(origin); }
     let (track, peaks) = tauri::async_runtime::spawn_blocking(move || {
         decode::decode(bytes).map(|track| {
             let peaks = decode::compute_peaks(&track);
@@ -270,8 +297,25 @@ pub async fn deck_load(app: tauri::AppHandle, state: State<'_, AudioState>, deck
     }).await.map_err(|e| e.to_string())??;
     let (duration, track) = track;
     if !current(&state) { return Ok(None); }
-    state.engine.lock().map_err(|e| e.to_string())?.pending[deck] = Some(Arc::new(track));
+    let track = Arc::new(track);
+    forget_song(&state, deck);
+    if let Ok(mut originals) = state.originals.lock() { originals[deck] = Some(track.clone()); }
+    state.engine.lock().map_err(|e| e.to_string())?.pending[deck] = Some(track);
     Ok(Some(Loaded { duration, peaks }))
+}
+
+/// A song's file again, from where a deck load got it: a download, the catalog, or a file here.
+pub async fn song_bytes(app: &tauri::AppHandle, source: &str) -> Result<Vec<u8>, String> {
+    if let Some(file) = crate::downloads::local_file(app, source) { return std::fs::read(file).map_err(|e| e.to_string()); }
+    if source.starts_with("/api/") {
+        let response = crate::api_proxy::start_download(source).await?;
+        return response.bytes().await.map(|bytes| bytes.to_vec()).map_err(|e| e.to_string());
+    }
+    let path = match source.strip_prefix("local-track:") {
+        Some(id) => crate::library::local_path(app, id).ok_or("this song is no longer in your folders")?,
+        None => source.strip_prefix("file://").unwrap_or(source).into(),
+    };
+    std::fs::read(path).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

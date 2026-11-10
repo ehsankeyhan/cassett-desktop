@@ -3,6 +3,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocale } from '@/lib/i18n';
+import DjStudioCta from '@/components/sections/DjStudioHeaderCta.tsx?original';
 import './window-chrome.css';
 
 /**
@@ -31,7 +32,7 @@ const changed = () => { save(); listeners.forEach(fn => fn()); };
   if (typeof own === 'number') { at = own; furthest = Math.max(own, saved?.furthest ?? own); }
   else if (saved && history.length > 1) { at = saved.at + 1; furthest = at; }
   history.pushState = (state, title, url) => { at += 1; furthest = at; push(stamp(state, at), title, url); changed(); };
-  history.replaceState = (state, title, url) => { replace(stamp(state, at), title, url); };
+  history.replaceState = (state, title, url) => { replace(stamp(state, at), title, url); listeners.forEach(fn => fn()); };
   replace(stamp(history.state, at), '');
   save();
   window.addEventListener('popstate', event => {
@@ -40,6 +41,8 @@ const changed = () => { save(); listeners.forEach(fn => fn()); };
     changed();
   });
 }
+/** The page we are on, through every kind of move. */
+const usePath = () => useSyncExternalStore(fn => { listeners.add(fn); return () => { listeners.delete(fn); }; }, () => location.pathname);
 const useHistory = () => useSyncExternalStore(fn => { listeners.add(fn); return () => { listeners.delete(fn); }; }, () => `${at}:${furthest}`);
 
 // Spotify's own chevrons, as the page header drew them.
@@ -139,6 +142,10 @@ function useDragAreas() {
 
 export default function WindowChrome() {
   useDragAreas();
+  // The way into the DJ console, here rather than in a page's header: pages come from the network,
+  // the console and downloaded songs do not. Not on the console itself, nor before sign-in.
+  const path = usePath();
+  const dj = path !== '/dj' && path !== '/auth';
   // Straight into <body>, above every wrapper the app's providers draw (some make their own layer).
   return createPortal(
     <>
@@ -150,6 +157,7 @@ export default function WindowChrome() {
       <div className="window-chrome__lead" data-tauri-drag-region dir="ltr">
         {!MAC && <MenuButton />}
         <Arrows />
+        {dj && <span className="window-chrome__dj"><DjStudioCta /></span>}
       </div>
     </>,
     document.body,
