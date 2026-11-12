@@ -44,7 +44,7 @@
 .dj-table__group { padding: 10px 8px 4px; color: var(--dj-muted); font-size: 11px; font-weight: 600; }
 
 /* Stems under each deck: a section of the console's own kind, as short as it can be. */
-.dj-deck-stack { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 6px; min-width: 0; min-height: 0; height: 100%; }
+.dj-deck-stack { display: grid; grid-template-rows: minmax(0, 1fr); gap: 6px; min-width: 0; min-height: 0; height: 100%; }
 .dj-row-art { width: 22px; height: 22px; border-radius: 3px; object-fit: cover; flex: none; margin-inline-end: 8px; vertical-align: middle; }
 
 /* Source icons in the library tree. */
@@ -117,7 +117,7 @@ body[data-dragging], body[data-dragging] * { cursor: grabbing !important; user-s
 .dj-browser__list[data-queue-drop] .dj-row-queue:hover { opacity: 1; color: #ff6b6b; }
 
 /* Analyse beside Sync and Master. */
-.dj-analyse { min-width: 58px; }
+.dj-analyse { min-width: 0; white-space: nowrap; padding: 0 6px; }
 .dj-analyse[data-done] { color: var(--dj-a); }
 .dj-analyse[data-running] { color: var(--dj-text); opacity: 1; font-variant-numeric: tabular-nums; }
 
@@ -128,3 +128,29 @@ body[data-dragging], body[data-dragging] * { cursor: grabbing !important; user-s
 .dj-stems__all[data-danger] { background: #ff6b6b; color: #111; }
 .dj-stems__track[data-paused] span { background: var(--dj-muted); }
 .dj-stems__progress .dj-stems__all { font-size: 9px; }
+
+/* Stems on the deck's switch row, right of Vinyl, Slip and Quant: one compact line. */
+.dj-deck__modes { align-items: center; }
+.dj-deck__modes-extra { flex: 1; min-width: 0; display: flex; }
+.dj-deck__modes-extra .dj-stems { flex: 1; min-width: 0; min-height: 0; height: 24px; padding: 0 0 0 6px; gap: 6px; background: none; border-radius: 0; }
+.dj-deck__modes-extra .dj-stems__label { width: auto; font-size: 10px; }
+.dj-deck__modes-extra .dj-stems__parts { gap: 4px; }
+.dj-deck__modes-extra .dj-stems__part { display: flex; align-items: center; gap: 3px; }
+.dj-deck__modes-extra .dj-stems__toggle { height: 18px; font-size: 9px; padding: 0 4px; flex: none; }
+.dj-deck__modes-extra .dj-stems__part input[type="range"] { flex: 1; min-width: 14px; }
+.dj-deck__modes-extra .dj-stems__save { display: none; }
+.dj-deck__modes-extra .dj-stems__all { width: 20px; height: 20px; }
+.dj-deck__modes-extra .dj-stems__go { height: 20px; padding: 0 8px; font-size: 10px; }
+.dj-deck__modes-extra .dj-stems__status { font-size: 10px; }
+.dj-deck__modes-extra .dj-stems__switch { height: 18px; font-size: 9px; }
+
+/* CPU, RAM (whole computer) and Cassett's disk use, in the console's top bar. */
+.dj-sysstats { order: -1; flex: none; display: flex; gap: 10px; font: 500 10px/1 ui-monospace, monospace; color: var(--dj-muted); font-variant-numeric: tabular-nums; }
+.dj-sysstats span { display: inline-flex; align-items: baseline; gap: 4px; }
+.dj-sysstats i { font-style: normal; font-size: 8.5px; letter-spacing: .06em; opacity: .7; }
+.dj-sysstats small { font-size: 9px; opacity: .6; }
+.dj-sysstats [data-high] { color: #ff6b6b; }
+
+/* On a green switch the text is dark, as on every other lit button. */
+.dj .dj-deck .dj-stems__switch:not([data-original]) { background: var(--dj-accent, var(--dj-a)); color: #000; }
+.dj .dj-deck .dj-stems__switch[data-original] { color: #fff; }

@@ -56,7 +56,7 @@ function AnalyseButton({ deck }: { deck: DjDeck }) {
     <button type="button" className="dj-btn dj-btn--lead dj-analyse" data-done={done || undefined}
       title={done ? 'Analysed: tempo, key, loudness and vocals. Click to analyse again.' : 'Analyse: tempo, beat grid, key, loudness and vocals'}
       onClick={() => void analyse([track])}>
-      {done ? 'A ✓' : 'Analyse'}
+      {done ? 'Analysed ✓' : 'Analyse'}
     </button>
   );
 }
@@ -72,8 +72,8 @@ export default function Deck(props: ComponentProps<typeof Original>) {
   useEffect(() => { wrapSamplePads(live); }, [live]);
   return (
     <div className="dj-deck-stack" data-deck-drop={live.index}>
-      <Original {...props} extraLead={<AnalyseButton deck={live} />} />
-      <StemPanel deck={deck.index} title={track ? `${track.artist} - ${track.name}` : ''} trackId={trackId || null} hasTrack={status === 'ready'} key={trackId} />
+      <Original {...props} extraLead={<AnalyseButton deck={live} />}
+        extraModes={<StemPanel deck={deck.index} title={track ? `${track.artist} - ${track.name}` : ''} trackId={trackId || null} hasTrack={status === 'ready'} key={trackId} />} />
     </div>
   );
 }

@@ -71,3 +71,31 @@ pub async fn storage_clear(app: AppHandle, kind: String) -> Result<(), String> {
         _ => Err("unknown kind".into()),
     }
 }
+
+/// The header's meter: the whole computer's processor and memory use, and what this app keeps on
+/// disk (measured at most every 30 seconds).
+#[derive(Serialize)]
+pub struct Stats { cpu: f32, memory: u64, memory_total: u64, disk: u64 }
+
+struct Meter { system: sysinfo::System, disk: u64, disk_at: Option<std::time::Instant> }
+static METER: std::sync::Mutex<Option<Meter>> = std::sync::Mutex::new(None);
+
+#[tauri::command]
+pub async fn app_stats(app: AppHandle) -> Result<Stats, String> {
+    let refresh_disk = {
+        let guard = METER.lock().map_err(|e| e.to_string())?;
+        guard.as_ref().and_then(|m| m.disk_at).is_none_or(|at| at.elapsed().as_secs() >= 30)
+    };
+    let disk = if refresh_disk {
+        let dirs = [app.path().app_data_dir().ok(), app.path().app_cache_dir().ok(), app.path().app_local_data_dir().ok()];
+        let mut seen = std::collections::HashSet::new();
+        Some(tauri::async_runtime::spawn_blocking(move || dirs.into_iter().flatten().filter(|d| seen.insert(d.clone())).map(|d| size(&d).0).sum::<u64>())
+            .await.map_err(|e| e.to_string())?)
+    } else { None };
+    let mut guard = METER.lock().map_err(|e| e.to_string())?;
+    let meter = guard.get_or_insert_with(|| Meter { system: sysinfo::System::new(), disk: 0, disk_at: None });
+    if let Some(disk) = disk { meter.disk = disk; meter.disk_at = Some(std::time::Instant::now()); }
+    meter.system.refresh_cpu_usage();
+    meter.system.refresh_memory();
+    Ok(Stats { cpu: meter.system.global_cpu_usage(), memory: meter.system.used_memory(), memory_total: meter.system.total_memory(), disk: meter.disk })
+}

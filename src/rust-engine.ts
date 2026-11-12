@@ -80,6 +80,8 @@ export type DeckState = {
   sampleManual: boolean;
   /** What Manual has recorded: which pad, on which beat of the loop. */
   sampleHits: { slot: number; beat: number }[];
+  /** Manual: a dot clicked under the pads, in beats of the loop; the next pad goes there at once. */
+  sampleArmBeat: number | null;
   /** DECK on the sampler: this deck's pads sound through its own channel (fader, crossfader, headset) instead of straight to the master. */
   sampleDeck: boolean;
   /** What Beat snaps a pad to: a beat, a half or a quarter of one. */
@@ -103,10 +105,21 @@ const blank = (keyLock: boolean): DeckState => ({
   track: null, status: 'empty', progress: 0, playing: false, duration: 0, tempo: 0, tempoRange: DEFAULT_DJ_SETTINGS.tempoRange, keyLock, synced: false,
   bpm: null, listedBpm: null, lufs: null, autoGainDb: 0, autoEq: null, estimated: false, camelot: null, standardKey: null, beatsMs: [], downbeatsMs: [], vocals: null,
   startMs: 0, endMs: 0, peaks: null, cue: 0, hotCues: Array(8).fill(null), loop: null, gain: 0,
-  eq: { high: 0, mid: 0, low: 0 }, filter: 0, volume: .85, effect: null, effectAmount: .5, effectX: .5, padMode: 'cues', vinyl: true, slip: false, quant: true, sampleBeat: true, sampleLoop: false, sampleManual: false, sampleHits: [], sampleDeck: false, sampleSnap: 1, loopSizeAuto: false, fxBeat: true, loopIn: null, tapped: false, pfl: false, loopSize: 4,
+  eq: { high: 0, mid: 0, low: 0 }, filter: 0, volume: .85, effect: null, effectAmount: .5, effectX: .5, padMode: 'cues', vinyl: true, slip: false, quant: true, sampleBeat: true, sampleLoop: false, sampleManual: false, sampleHits: [], sampleArmBeat: null, sampleDeck: false, sampleSnap: 1, loopSizeAuto: false, fxBeat: true, loopIn: null, tapped: false, pfl: false, loopSize: 4,
 });
 
 const db = (value: number) => 10 ** (value / 20);
+
+/**
+ * Sync's speed: the same BPM. Half or double time only where the same BPM is out of reach (more
+ * than a quarter away) and the other reading is nearer, so 140 against 90 goes to 140, not 70.
+ */
+function syncRate(target: number, base: number) {
+  const straight = target / base;
+  if (Math.abs(straight - 1) <= .25) return straight;
+  const other = matchRate(target, base);
+  return Math.abs(other - 1) < Math.abs(straight - 1) ? other : straight;
+}
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
 
 class Emitter {
@@ -266,6 +279,41 @@ export class DjDeck extends Emitter {
   }
   /** A dot under the pads: the hits recorded from one beat of the loop up to another go. */
   removeSampleHits(from: number, to: number) { this.dropSampleHits(hit => hit.beat >= from && hit.beat < to); }
+  /** Manual: a click on an empty dot picks where the next pad goes; again, or Manual off, lets go. */
+  armSampleBeat(beat: number | null) {
+    this.patch({ sampleArmBeat: beat == null || beat === this.state.sampleArmBeat ? null : beat });
+  }
+
+  /**
+   * Puts a pad on the dot that was clicked: it is heard now, and then on that beat every round,
+   * without waiting for the dots to come round to it.
+   */
+  private placeArmedHit(slot: number, bpm: number) {
+    const bank = this.samples, armed = this.state.sampleArmBeat;
+    // The dot stays chosen: several pads can go on the same beat, until it is clicked again.
+    if (!bank?.loaded(slot) || armed == null) return false;
+    bank.play(slot, 0, this.sampleRoute());
+    const hits = this.state.sampleHits;
+    if (hits.length >= 48 || hits.some(hit => hit.slot === slot && Math.abs(hit.beat - armed) < .05)) return true;
+    const started = this.repeats.some(r => r.manual);
+    if (!this.pattern && this.state.sampleBeat && (started || this.state.playing) && this.gridBeat() != null) {
+      // On the music's grid: the deck's clock plays it when its beat comes.
+      this.repeats.push({ slot, beat: armed, route: this.sampleRoute(), manual: true, sent: NaN });
+      this.patch({ sampleHits: [...hits, { slot, beat: armed }] });
+      return true;
+    }
+    const time = now();
+    if (!this.pattern) {
+      const beat = 60 / bpm, size = this.sampleSize();
+      this.pattern = { start: time, beat, size };
+    }
+    const p = this.pattern, place = this.samplePatternBeat() ?? 0;
+    const ahead = (((armed - place) % p.size) + p.size) % p.size;
+    bank.loop(slot, time + (ahead < .02 ? p.size : ahead) * p.beat, p.beat, p.size, this.sampleRoute());
+    this.patch({ sampleHits: [...hits, { slot, beat: armed }] });
+    return true;
+  }
+
   /** The last hit recorded goes. */
   undoSampleHit() { const last = this.state.sampleHits.length - 1; this.dropSampleHits((_, i) => i === last); }
   setSampleDeck(sampleDeck: boolean) { this.patch({ sampleDeck }); }
@@ -281,7 +329,7 @@ export class DjDeck extends Emitter {
     // A pad Loop left repeating could not be stopped from its pad under Manual.
     this.repeats.forEach(r => this.samples?.hold(r.slot, false));
     this.repeats = [];
-    this.patch(sampleManual ? { sampleManual, sampleLoop: false } : { sampleManual });
+    this.patch(sampleManual ? { sampleManual, sampleLoop: false, sampleArmBeat: null } : { sampleManual, sampleArmBeat: null });
   }
 
   /** The loop Manual records into: when it began, a beat's length then, and its length in beats. */
@@ -362,8 +410,11 @@ export class DjDeck extends Emitter {
     // Always on a beat of the music: the one just struck when the hit is right on it (40 ms),
     // otherwise the next. Nothing sounds between beats.
     const unit = this.state.sampleSnap;
+    // To the nearest beat: a hit a little late sounds at once (no wait for the next beat), one a
+    // little early waits the moment left to its beat.
     const last = Math.floor(here / unit) * unit, late = this.state.playing ? -(this.secondsToGridBeat(last) ?? 0) : 0;
-    const snapped = late <= .04 ? last : last + unit;
+    const beatLength = (this.secondsToGridBeat(last + unit) ?? 0) + late;
+    const snapped = late <= Math.min(.12, beatLength * .4) ? last : last + unit;
     const size = this.sampleSize(), beat = ((snapped % size) + size) % size;
     const wait = snapped > last ? this.secondsToGridBeat(snapped) ?? 0 : 0;
     if (wait > 0) { this.playOnGridBeat(slot, snapped, wait, this.sampleRoute()); bank.arm(slot, wait); }
@@ -404,6 +455,7 @@ export class DjDeck extends Emitter {
   private recordSample(slot: number, bpm: number) {
     const bank = this.samples;
     if (!bank?.loaded(slot)) return;
+    if (this.state.sampleArmBeat != null && this.placeArmedHit(slot, bpm)) return;
     // Beat on, over playing music: the pattern is the music's, bar for bar.
     const started = this.repeats.some(r => r.manual);
     if (!this.pattern && this.state.sampleBeat && (started || this.state.playing) && this.gridBeat() != null) {
@@ -456,11 +508,55 @@ export class DjDeck extends Emitter {
     if (this.taps.length < 3) return;
     const gaps = this.taps.slice(1).map((t, i) => t - this.taps[i]).sort((a, b) => a - b);
     const wall = gaps[gaps.length >> 1];
-    const bpm = 60000 / (wall * this.rate());
+    // Tapped on the eighths or every other beat: read as a DJ would, between 70 and 180.
+    let bpm = 60000 / (wall * this.rate());
+    while (bpm > 180) bpm /= 2;
+    while (bpm < 70) bpm *= 2;
     const period = 60000 / bpm, here = this.position() * 1000;
     const first = here - Math.floor(here / period) * period;
+    this.keepAnalysedGrid();
     const beatsMs = constantGrid(bpm, first, this.state.duration * 1000);
     this.patch({ bpm, listedBpm: Math.round(bpm * 10) / 10, beatsMs, downbeatsMs: beatsMs.filter((_, i) => i % 4 === 0), estimated: false, tapped: true });
+  }
+
+  /** The grid as analysed, kept the first time Tap or BPM −/+ changes it, so Tap off can bring it back. */
+  private analysedGrid: Pick<DeckState, 'bpm' | 'listedBpm' | 'beatsMs' | 'downbeatsMs' | 'estimated'> | null = null;
+  private keepAnalysedGrid() {
+    if (this.state.tapped) return;
+    const { bpm, listedBpm, beatsMs, downbeatsMs, estimated } = this.state;
+    this.analysedGrid = { bpm, listedBpm, beatsMs, downbeatsMs, estimated };
+  }
+
+  /** Tap off: back to the analysis's tempo and grid. */
+  untap() {
+    this.taps = [];
+    if (!this.state.tapped) return;
+    const grid = this.analysedGrid;
+    this.analysedGrid = null;
+    this.patch(grid ? { ...grid, tapped: false } : { tapped: false });
+    this.applyMix();
+  }
+
+  /**
+   * BPM − / +: the grid's tempo by a step (0.1, or 1 with Shift), kept on the beat nearest the
+   * playhead so what is heard stays on the grid.
+   */
+  stepBpm(step: number) {
+    const s = this.state;
+    if (s.status !== 'ready') return;
+    const base = s.listedBpm ?? s.bpm;
+    if (!base) return;
+    this.keepAnalysedGrid();
+    const bpm = clamp(Math.round((base + step) * 10) / 10, 40, 250);
+    const here = this.position() * 1000, period = 60000 / bpm;
+    const anchor = s.beatsMs.length ? nearestBeatMs(s.beatsMs, here) : here;
+    const beatsMs = constantGrid(bpm, anchor - Math.floor(anchor / period) * period, s.duration * 1000);
+    // The bar's one stays where it was counted from.
+    const downAt = s.downbeatsMs.length ? s.downbeatsMs[0] : beatsMs[0];
+    const offset = Math.round((downAt - beatsMs[0]) / period);
+    const downbeatsMs = beatsMs.filter((_, i) => ((i - offset) % 4 + 4) % 4 === 0);
+    this.patch({ bpm, listedBpm: bpm, beatsMs, downbeatsMs, estimated: false, tapped: true });
+    this.applyMix();
   }
 
   /** ◀ ▶ under Tap: slide the whole beat grid by a few milliseconds until it sits on the kicks. */
@@ -540,6 +636,10 @@ export class DjDeck extends Emitter {
   rate() { return 1 + this.state.tempo / 100; }
   displayBpm() { return (this.state.listedBpm ?? this.state.bpm ?? 0) * this.rate() || null; }
   effectiveBpm() { return this.state.bpm ? this.state.bpm * this.rate() : null; }
+  /** The tempo the deck shows before the slider: the listed one, which the grid is reconciled to. */
+  baseBpm() { return this.state.listedBpm ?? this.state.bpm ?? null; }
+  /** What Sync matches: the BPM on screen. */
+  syncBpm() { const base = this.baseBpm(); return base ? base * this.rate() : null; }
   position() {
     if (this.scrub) return this.scrub.seconds;
     const { position, time } = this.clock;
@@ -608,8 +708,8 @@ export class DjDeck extends Emitter {
       this.writeRate();
       const durationMs = loaded.duration * 1000;
       const read = this.readAnalysis(analysis, track, durationMs, peaks);
-      this.patch({ status: 'ready', progress: 1, duration: loaded.duration, peaks, ...read,
-        cue: read.beatsMs.length ? read.beatsMs[0] / 1000 : 0 });
+      // The cue starts at the top of the song, as on a CDJ, Traktor or VirtualDJ.
+      this.patch({ status: 'ready', progress: 1, duration: loaded.duration, peaks, ...read, cue: 0 });
       this.followSongRhythm();
       this.seek(this.state.cue);
       this.applyMix();
@@ -699,13 +799,35 @@ export class DjDeck extends Emitter {
     return this.state.quant && this.state.beatsMs.length ? nearestBeatMs(this.state.beatsMs, seconds * 1000) / 1000 : seconds;
   }
 
-  /** Paused: drop the cue here. Playing: back to the cue and stop. */
+  /**
+   * Playing: back to the cue and stop. Paused on the cue: stays there. Paused elsewhere: the cue
+   * moves here (snapped to the beat with Quant, but never past the top of the song: before the
+   * first beat the cue is the start itself).
+   */
+  private lastCuePress = 0;
   cuePress() {
     if (this.state.status !== 'ready') return;
+    // Twice quickly: back to the top of the song, and the cue with it.
+    const pressed = performance.now(), twice = pressed - this.lastCuePress < 400;
+    this.lastCuePress = twice ? 0 : pressed;
+    if (twice) {
+      if (this.state.playing) this.pause();
+      this.seek(0);
+      this.patch({ cue: 0 });
+      return;
+    }
     if (this.state.playing) { this.pause(); this.seek(this.state.cue); return; }
-    const cue = this.snap(this.position());
+    const here = this.position();
+    if (Math.abs(here - this.state.cue) < .01) { this.seek(this.state.cue); return; }
+    const first = this.state.beatsMs[0];
+    const cue = first == null || here * 1000 < first - 20 ? here : this.snap(here);
     this.seek(cue);
     this.patch({ cue });
+  }
+
+  /** Paused away from the cue: the Cue button blinks, as on a CDJ, until it is pressed. */
+  cueBlinks() {
+    return this.state.status === 'ready' && !this.state.playing && Math.abs(this.position() - this.state.cue) > .02;
   }
 
   hotCue(slot: number) {
@@ -967,6 +1089,14 @@ export class DjDeck extends Emitter {
       this.brake = Math.max(.08, this.brake - delta / (500 + this.state.effectX * 2500));
       this.writeRate();
     }
+    // Synced: the tempo follows the master's, slider and Tap included, not only at the press.
+    if (synced && leader && leader.state.status === 'ready') {
+      const target = leader.syncBpm(), base = this.baseBpm();
+      if (target && base) {
+        const rate = syncRate(target, base);
+        if (Math.abs(rate - this.rate()) > .0005) this.setRateExact(rate);
+      }
+    }
     if (!synced || !leader || !playing || !leader.state.playing) {
       if (this.correction) { this.correction = 0; this.writeRate(); }
       return;
@@ -1120,17 +1250,30 @@ export class DjEngine extends Emitter {
   /** `deck` takes the master's tempo and beat. Pressed on the master, the other deck takes over. */
   sync(deck: DjDeck) {
     if (deck.state.synced) { deck.setSynced(false); return; }
-    if (this.state.masterDeck === deck.index) this.setMaster(deck.index === 0 ? 1 : 0);
-    const leader = this.decks[this.state.masterDeck];
-    const target = leader.effectiveBpm();
-    if (!target || !deck.state.bpm) return;
-    deck.setRateExact(matchRate(target, deck.state.bpm));
+    const other = this.decks[deck.index === 0 ? 1 : 0];
+    // Sync always follows the other deck: pressed on the master, the other deck becomes master.
+    if (this.state.masterDeck === deck.index) this.setMaster(other.index);
+    const leader = other;
+    const target = leader.syncBpm(), base = deck.baseBpm();
+    if (!target || !base || leader.state.status !== 'ready') return;
+    deck.setRateExact(syncRate(target, base));
     if (leader.state.status === 'ready') {
       const fix = phaseCorrection(leader.state.beatsMs, leader.position() * 1000, deck.state.beatsMs, deck.position() * 1000);
       if (Math.abs(fix) > .015) deck.seek(deck.position() + fix);
     }
     leader.setSynced(false);
     deck.setSynced(true);
+  }
+
+  /**
+   * Auto master, as in Traktor: the master is the deck that leads. When it is emptied or stops
+   * while the other plays on its own (not following it), the other takes over.
+   */
+  private followMaster() {
+    const master = this.decks[this.state.masterDeck], other = this.decks[this.state.masterDeck === 0 ? 1 : 0];
+    if (this.mix || other.state.synced) return;
+    const masterIdle = master.state.status !== 'ready' || !master.state.playing;
+    if (masterIdle && other.state.status === 'ready' && other.state.playing) this.setMaster(other.index);
   }
 
   setAutoMix(enabled: boolean) {
@@ -1241,6 +1384,7 @@ export class DjEngine extends Emitter {
     const [a, b] = this.decks;
     const now = performance.now(), delta = now - this.lastTick;
     this.lastTick = now;
+    this.followMaster();
     a.tick(b); b.tick(a);
     if (this.faderGlide) {
       const { from, to, start, ms } = this.faderGlide;

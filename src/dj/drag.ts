@@ -12,6 +12,9 @@ export function targetAt(x: number, y: number): DropTarget {
   const el = document.elementFromPoint(x, y);
   const deck = el?.closest<HTMLElement>('[data-deck-drop]');
   if (deck) return { kind: 'deck', deck: deck.dataset.deckDrop === '1' ? 1 : 0 };
+  // The timeline: deck A's strip on top, B's underneath.
+  const timeline = el?.closest<HTMLElement>('[data-timeline-drop]');
+  if (timeline) { const box = timeline.getBoundingClientRect(); return { kind: 'deck', deck: y - box.top < box.height / 2 ? 0 : 1 }; }
   const row = el?.closest<HTMLElement>('[data-queue-row]');
   if (row) return { kind: 'queue-row', index: Number(row.dataset.queueRow) };
   if (el?.closest('[data-queue-drop]')) return { kind: 'queue' };
@@ -24,7 +27,7 @@ export function targetAt(x: number, y: number): DropTarget {
 /** Lights up whatever is under the pointer; null clears it. */
 let lit: HTMLElement | null = null;
 export function light(x: number | null, y = 0) {
-  const el = x == null ? null : document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-deck-drop], [data-queue-row], [data-queue-drop], [data-playlist-drop]') ?? null;
+  const el = x == null ? null : document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-deck-drop], [data-timeline-drop], [data-queue-row], [data-queue-drop], [data-playlist-drop]') ?? null;
   if (el === lit) return;
   lit?.removeAttribute('data-drop-over');
   lit = el;

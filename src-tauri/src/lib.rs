@@ -166,6 +166,7 @@ pub fn run() {
             stems::stems_use,
             storage::storage_usage,
             storage::storage_clear,
+            storage::app_stats,
             library::library_folders,
             library::library_add_folder,
             library::library_rescan,

@@ -54,3 +54,23 @@ html[data-chrome="mac"] body:has(.dj) .window-chrome { height: var(--chrome-line
 .window-chrome__dj .dj-cta__deck { width: 22px; height: 22px; }
 .window-chrome__dj .dj-cta__label-text { font-size: 0; }
 .window-chrome__dj .dj-cta__label-text::after { content: "DJ"; font-size: 12px; }
+
+/* DJ console: one top row. Its readouts and knobs share the window's bar, after the window buttons
+   and Back / Forward (and before minimise, maximise and close on Windows); no "Back to Cassett". */
+html[data-chrome] .dj { top: 0; }
+html[data-chrome] .dj .dj__back { display: none; }
+html[data-chrome="mac"] .dj .dj__top { min-height: var(--chrome-line); padding-left: 172px; padding-right: 10px; }
+html[data-chrome="windows"] .dj .dj__top { min-height: 36px; padding-left: 120px; padding-right: 146px; }
+html[data-chrome="windows"] body:has(.dj) .window-chrome { height: 36px; pointer-events: none; }
+html[data-chrome="windows"] body:has(.dj) .window-chrome__system { pointer-events: auto; height: 36px; }
+html[data-chrome="mac"] body:has(.dj) .window-chrome { height: 8px; }
+
+/* macOS: the whole top band of the window, about a centimetre, drags it (Back / Forward and DJ
+   sit above it and still click). The console's own top bar is its drag area instead. */
+html[data-chrome="mac"] body:not(:has(.dj)) .window-chrome { height: 38px; }
+
+/* The VPN / no-internet notice: under the window's top band, not over the window buttons and the
+   drag strip, so its close button and the window both still answer. A card, not a sheet. */
+html[data-chrome] .connectivity-layer { top: var(--chrome-line); padding-inline: 16px; z-index: 2500; }
+html[data-chrome="windows"] .connectivity-layer { top: 36px; }
+html[data-chrome] .connectivity-banner { max-width: 640px; border-radius: 14px; padding-block: 14px; }

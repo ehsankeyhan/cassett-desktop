@@ -10,6 +10,7 @@ import { profileMessages } from '@/lib/i18n/messages/profile';
 import App from './App';
 import MenuBridge from './menu-bridge';
 import WindowChrome from './window-chrome';
+import SystemStats from './dj/SystemStats';
 import { startInbox } from './downloads/inbox';
 import { installDesktopMidi } from './desktop-midi';
 import { installDesktopNet } from './desktop-net';
@@ -42,6 +43,7 @@ createRoot(document.getElementById('root')!).render(
     <App />
     <MenuBridge />
     <WindowChrome />
+    <SystemStats />
     <ConnectivityGuard />
   </AppProviders>,
 );
