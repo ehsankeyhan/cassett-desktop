@@ -7,7 +7,9 @@ use tauri::http::{header, HeaderValue, Request, Response, StatusCode};
 const API_ORIGIN: &str = "https://cassett.app";
 const APP_ORIGINS: [&str; 3] = ["tauri://localhost", "http://tauri.localhost", "http://localhost:1420"];
 /// Everything else the page sends is the API's business; these describe the app's own origin.
-const DROP_HEADERS: [&str; 5] = ["host", "origin", "referer", "cookie", "x-cassett-token"];
+/// `platform` is replaced, not forwarded: the shared web code labels this window a browser,
+/// and the server names devices (and `lastPlatform`) from this header.
+const DROP_HEADERS: [&str; 6] = ["host", "origin", "referer", "cookie", "x-cassett-token", "platform"];
 const RESPONSE_HEADERS: [&str; 5] = ["content-type", "content-length", "content-range", "accept-ranges", "cache-control"];
 
 fn is_cassett_host(host: &str) -> bool {
@@ -44,6 +46,7 @@ async fn forward(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
             outgoing = outgoing.header(name, value);
         }
     }
+    outgoing = outgoing.header("platform", "desktop");
     if let Some(token) = request.headers().get("x-cassett-token").and_then(|t| t.to_str().ok()) {
         outgoing = outgoing.header(header::COOKIE, format!("token={token}"));
     }
