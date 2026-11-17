@@ -42,8 +42,10 @@ html[dir="rtl"][data-chrome="mac"] .app-container { height: calc(100vh - 48px); 
 .window-chrome__menu svg { width: 16px; height: 16px; fill: currentColor; }
 
 /* The sidebar's top row, over its padding: drags the window (see useDragAreas). */
-.window-chrome__grip { position: absolute; top: 0; left: 0; right: 0; height: 40px; z-index: 1; }
+.window-chrome__grip { position: absolute; top: 0; left: 0; width: 260px; height: 40px; z-index: 1; }
 html[data-chrome="windows"] .window-chrome__grip { display: none; }
+/* RTL: the sidebar is on the right; its padding top is 0 there, so no grip is needed. */
+html[dir="rtl"] .window-chrome__grip { display: none; }
 /* macOS, DJ console: the band above it (where the window buttons sit) is all drag area. */
 html[data-chrome="mac"] body:has(.dj) .window-chrome { height: var(--chrome-line); }
 
@@ -65,9 +67,8 @@ html[data-chrome="windows"] body:has(.dj) .window-chrome { height: 36px; pointer
 html[data-chrome="windows"] body:has(.dj) .window-chrome__system { pointer-events: auto; height: 36px; }
 html[data-chrome="mac"] body:has(.dj) .window-chrome { height: 8px; }
 
-/* macOS: the whole top band of the window, about a centimetre, drags it (Back / Forward and DJ
-   sit above it and still click). The console's own top bar is its drag area instead. */
-html[data-chrome="mac"] body:not(:has(.dj)) .window-chrome { height: 38px; }
+/* macOS: no full-width 38px drag band over pages: it sat on top of the page header and took the
+   clicks of the search box. The header's empty parts drag the window instead (useDragAreas). */
 
 /* The VPN / no-internet notice: under the window's top band, not over the window buttons and the
    drag strip, so its close button and the window both still answer. A card, not a sheet. */

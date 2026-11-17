@@ -299,6 +299,19 @@ async function shell(r: Record<string, unknown>) {
   r.bodyFont = getComputedStyle(document.body).fontFamily.slice(0, 40);
   r.background = getComputedStyle(document.body).backgroundColor;
   r.pages = [];
+  // The search box: what a click at its top, middle and bottom lands on (anything on top of it).
+  history.pushState(null, '', '/search');
+  window.dispatchEvent(new PopStateEvent('popstate'));
+  const box = await until('search input', () => document.querySelector<HTMLInputElement>('input[type="search"], main input, input'), 20_000).catch(() => null);
+  if (box) {
+    await wait(3000);
+    const b = box.getBoundingClientRect();
+    r.chromeHeight = getComputedStyle(document.querySelector('.window-chrome')!).height;
+    r.searchBox = { rect: [b.left, b.top, b.width, b.height].map(Math.round), hits: [b.top + 2, b.top + b.height / 2, b.bottom - 2].map(y => {
+      const el = document.elementsFromPoint(b.left + b.width / 2, y).find(e => !e.closest('.notification-layer'));
+      return el === box || box.contains(el) || el?.contains(box) && el.tagName === 'LABEL' ? 'input' : `${el?.tagName}.${String(el?.className).slice(0, 60)}`;
+    }) };
+  }
   const found = await fetch('/api/v3/search?q=music').then(x => x.json());
   const album = found.results.find((row: { kind?: string; type?: string }) => /album/i.test(row.kind ?? row.type ?? ''));
   r.album = album?.id;
