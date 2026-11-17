@@ -74,3 +74,8 @@ html[data-chrome="mac"] body:not(:has(.dj)) .window-chrome { height: 38px; }
 html[data-chrome] .connectivity-layer { top: var(--chrome-line); padding-inline: 16px; z-index: 2500; }
 html[data-chrome="windows"] .connectivity-layer { top: 36px; }
 html[data-chrome] .connectivity-banner { max-width: 640px; border-radius: 14px; padding-block: 14px; }
+
+/* The lead row is 56px tall and sits above everything (z-index 9999): its empty part must not take
+   clicks meant for the page under it (the search box in the page header). Only its buttons click. */
+.window-chrome__lead { pointer-events: none; }
+.window-chrome__lead > * { pointer-events: auto; }

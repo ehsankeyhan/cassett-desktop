@@ -136,6 +136,19 @@ jobs:
           Copy-Item "$work/dml/bin/x64-win/DirectML.dll" $out
           Get-ChildItem $out
 
+      # onnxruntime.dll needs the Visual C++ runtime, which many PCs lack: without it Windows cannot
+      # load it ("LoadLibraryExW failed") and stems fail. Its DLLs go beside it, from the runner.
+      - name: Bundle the Visual C++ runtime (Windows)
+        if: runner.os == 'Windows'
+        working-directory: cassett-desktop
+        shell: pwsh
+        run: |
+          $out = "src-tauri/resources/windows"
+          foreach ($dll in "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll") {
+            Copy-Item (Join-Path $env:SystemRoot "System32\$dll") (Join-Path $out $dll) -Force
+          }
+          Get-ChildItem $out
+
       - name: Set version
         working-directory: cassett-desktop
         run: |

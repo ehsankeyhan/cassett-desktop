@@ -32,7 +32,9 @@ impl AudioState {
     }
 }
 
-const REPORT_EVERY: Duration = Duration::from_millis(16);
+/// About 30 a second: the page interpolates positions between reports and peaks are held until
+/// read, so more only costs IPC (about a millisecond a trip on Windows' WebView2).
+const REPORT_EVERY: Duration = Duration::from_millis(33);
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -190,7 +192,7 @@ pub async fn audio_set_devices(state: State<'_, AudioState>, master: String, hea
     state.engine.lock().map_err(|e| e.to_string())?.set_devices(as_option(&master).as_deref(), &as_option(&headset))
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, PartialEq)]
 pub struct DeckReport {
     position: f64,
     seq: u64,
@@ -199,7 +201,7 @@ pub struct DeckReport {
     pre_peak: f32,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, PartialEq)]
 pub struct Report {
     decks: [DeckReport; 2],
     master_peak: f32,
@@ -215,6 +217,7 @@ pub fn audio_subscribe(state: State<AudioState>, on_report: Channel<Report>) -> 
     let mine = newest.fetch_add(1, SeqCst) + 1;
     std::thread::spawn(move || {
         let take = |slot: &std::sync::atomic::AtomicU32| f32::from_bits(slot.swap(0, Relaxed));
+        let mut last: Option<Report> = None;
         loop {
             std::thread::sleep(REPORT_EVERY);
             if newest.load(SeqCst) != mine { break; }
@@ -223,7 +226,10 @@ pub fn audio_subscribe(state: State<AudioState>, on_report: Channel<Report>) -> 
                 DeckReport { position: f64::from_bits(m.position.load(Relaxed)), seq: m.seq.load(Relaxed), ended_seq: m.ended_seq.load(Relaxed), peak: take(&m.peak), pre_peak: take(&m.pre_peak) }
             };
             let report = Report { decks: [deck(0), deck(1)], master_peak: take(&meters.master_peak) };
-            if on_report.send(report).is_err() { break; }
+            // A still console (nothing playing, meters at rest) says so once, then stays quiet.
+            if last.as_ref() == Some(&report) { continue; }
+            if on_report.send(report.clone()).is_err() { break; }
+            last = Some(report);
         }
     });
     Ok(())

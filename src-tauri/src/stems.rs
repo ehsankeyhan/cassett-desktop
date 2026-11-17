@@ -407,7 +407,16 @@ pub fn stems_separate(app: AppHandle, state: State<AudioState>, deck: usize, mod
                     tell("working", progress, None);
                     true
                 };
-                let Some(stems) = separate_song(&app, session, &mix, &keep_going)? else { return Ok(None) };
+                // Some graphics drivers (Intel on Windows) load the model, then fail partway through
+                // a song. The processor then does it again: slower, but stems instead of an error.
+                let separated = match separate_song(&app, session, &mix, &keep_going) {
+                    Err(gpu) if !processor && cfg!(target_os = "windows") => {
+                        let cpu = cpu_session(&app, &model).map_err(|e| format!("{gpu}; on the processor: {e}"))?;
+                        separate_song(&app, cpu, &mix, &keep_going).map_err(|e| format!("{gpu}; on the processor: {e}"))?
+                    }
+                    other => other?,
+                };
+                let Some(stems) = separated else { return Ok(None) };
                 std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
                 for (deck_slot, name) in STEM_FILES.iter().enumerate() {
                     write_wav(&out.join(format!("{name}.wav")), &stems[DECK_ORDER[deck_slot]]).map_err(|e| e.to_string())?;

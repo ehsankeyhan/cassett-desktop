@@ -14,7 +14,8 @@ export default function SystemStats() {
   const [host, setHost] = useState<HTMLElement | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
   useEffect(() => {
-    const find = () => setHost(document.querySelector<HTMLElement>('.dj__top'));
+    // Looks again only once the bar it sits in is gone (or not there yet).
+    const find = () => setHost(host => host?.isConnected ? host : document.querySelector<HTMLElement>('.dj__top'));
     find();
     const look = setInterval(find, 1000);
     return () => clearInterval(look);
