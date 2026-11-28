@@ -80,3 +80,9 @@ html[data-chrome] .connectivity-banner { max-width: 640px; border-radius: 14px; 
    clicks meant for the page under it (the search box in the page header). Only its buttons click. */
 .window-chrome__lead { pointer-events: none; }
 .window-chrome__lead > * { pointer-events: auto; }
+
+/* Touch screens (a Surface): a swipe that starts on a card's link or artwork begins an HTML
+   drag in the webview instead of panning the shelf, so the row never scrolls sideways. Rows
+   that really drag (the DJ browser, the media header) set `-webkit-user-drag` on their class. */
+a, img { -webkit-user-drag: none; }
+.shelf-grid, .shelf-grid * { touch-action: pan-x pan-y; }

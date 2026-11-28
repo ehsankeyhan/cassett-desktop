@@ -37,6 +37,7 @@ audio_thread_priority = "0.33"
 rayon = "1.12"
 tauri-plugin-updater = "2"
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }
+souvlaki = "0.9.3"
 
 # The audio callback and stem separation must keep up in dev builds too.
 [profile.dev]

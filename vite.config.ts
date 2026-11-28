@@ -21,7 +21,7 @@ const svgComponents = () => ({
   async load(id: string) {
     if (!id.endsWith('.svg')) return null;
     const { transform } = fromWeb('@svgr/core');
-    const code = await transform(readFileSync(id, 'utf8'), { plugins: [fromWeb.resolve('@svgr/plugin-jsx')], exportType: 'default', jsxRuntime: 'automatic' }, { componentName: 'Svg' });
+    const code = await transform(readFileSync(id, 'utf8'), { plugins: [fromWeb.resolve('@svgr/plugin-svgo'), fromWeb.resolve('@svgr/plugin-jsx')], exportType: 'default', jsxRuntime: 'automatic' }, { componentName: 'Svg' });
     const { transformWithEsbuild } = await import('vite');
     return (await transformWithEsbuild(code, `${id}.jsx`, { jsx: 'automatic', loader: 'jsx' })).code;
   },

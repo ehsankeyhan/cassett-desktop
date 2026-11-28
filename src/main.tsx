@@ -13,6 +13,7 @@ import WindowChrome from './window-chrome';
 import SystemStats from './dj/SystemStats';
 import { startInbox } from './downloads/inbox';
 import { installDesktopMidi } from './desktop-midi';
+import { installDesktopMediaSession } from './media-session';
 import { installDesktopNet } from './desktop-net';
 import '@/app/globals.css';
 import '@/styles/components/dj.css';
@@ -20,6 +21,7 @@ import '@/styles/components/dj.css';
 installCookieJar();
 installDesktopNet();
 installDesktopMidi();
+installDesktopMediaSession();
 startInbox();
 
 // The console's way in is the DJ Studio button in the page header, as on the web.

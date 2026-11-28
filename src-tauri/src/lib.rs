@@ -11,6 +11,7 @@ mod desk;
 mod downloads;
 mod library;
 mod media_cache;
+mod media_session;
 mod midi;
 mod models;
 mod stems;
@@ -189,6 +190,7 @@ pub fn run() {
             open_in_browser,
             app_log,
             selftest_report,
+            media_session::media_session_update,
             selftest_log,
             menu::menu_language,
             menu::menu_popup,
