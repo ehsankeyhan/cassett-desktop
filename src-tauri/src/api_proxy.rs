@@ -10,6 +10,7 @@ const APP_ORIGINS: [&str; 3] = ["tauri://localhost", "http://tauri.localhost", "
 /// `platform` is replaced, not forwarded: the shared web code labels this window a browser,
 /// and the server names devices (and `lastPlatform`) from this header.
 const DROP_HEADERS: [&str; 6] = ["host", "origin", "referer", "cookie", "x-cassett-token", "platform"];
+const AUDIO_URL_HEADER: &str = "x-cassett-audio-url";
 const RESPONSE_HEADERS: [&str; 5] = ["content-type", "content-length", "content-range", "accept-ranges", "cache-control"];
 
 fn is_cassett_host(host: &str) -> bool {
@@ -39,6 +40,10 @@ async fn forward(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     if !path.starts_with("/api/") {
         return plain(StatusCode::NOT_FOUND, "not an api path");
     }
+    // Private Telegram uploads need the authenticated probe URL. Catalog audio
+    // continues through the desktop media cache.
+    let telegram_probe = request.method() == "HEAD"
+        && request.uri().path().starts_with("/api/mp3/tg_");
     let method = request.method().clone();
     let mut outgoing = client().request(method, format!("{API_ORIGIN}{path}"));
     for (name, value) in request.headers() {
@@ -62,7 +67,7 @@ async fn forward(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     };
     let mut response = Response::new(body);
     *response.status_mut() = status;
-    for name in RESPONSE_HEADERS {
+    for name in RESPONSE_HEADERS.into_iter().chain(telegram_probe.then_some(AUDIO_URL_HEADER)) {
         if let Some(value) = headers.get(name) {
             response.headers_mut().insert(name, value.clone());
         }
@@ -153,9 +158,9 @@ pub async fn handle(app: tauri::AppHandle, request: Request<Vec<u8>>) -> Respons
     };
     let headers = response.headers_mut();
     headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.unwrap_or(HeaderValue::from_static("*")));
-    headers.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"));
+    headers.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS"));
     headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, asked.unwrap_or(HeaderValue::from_static("authorization, content-type")));
-    headers.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("content-length, content-range, accept-ranges"));
+    headers.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("content-length, content-range, accept-ranges, x-cassett-audio-url"));
     response
 }
 
