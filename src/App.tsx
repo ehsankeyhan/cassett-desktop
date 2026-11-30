@@ -23,7 +23,9 @@ const desktopPages: Record<string, () => Promise<PageModule>> = {
   '/profile/storage': () => import('./settings/StoragePage') as unknown as Promise<PageModule>,
 };
 
-const routes = Object.entries({ ...modules, ...Object.fromEntries(Object.entries(desktopPages).map(([path, load]) => [`(app)${path}/page.tsx`, load])) }).map(([file, load]) => {
+// Desktop pages first: `match` takes the first pattern that fits, and the web
+// has its own page at some of these paths (`/profile/storage`).
+const routes = Object.entries({ ...Object.fromEntries(Object.entries(desktopPages).map(([path, load]) => [`(app)${path}/page.tsx`, load])), ...modules }).map(([file, load]) => {
   const path = file.slice(file.indexOf('(app)') + 5).replace(/\/page\.tsx$/, '').replace(/^$/, '/') || '/';
   const names: string[] = [];
   const source = path.replace(/\[([^\]]+)\]/g, (_, name) => { names.push(name); return '([^/]+)'; });
