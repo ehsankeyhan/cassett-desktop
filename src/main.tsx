@@ -28,8 +28,12 @@ startInbox();
 NAV_ITEMS.push({ id: 'downloads', href: '/downloads', label: 'Downloads', iconKey: 'songs' });
 SIDEBAR_MENU_GROUPS[1].itemIds.push('downloads');
 
-// Settings → Storage, a desktop row under Listening.
-PROFILE_NAV.find(section => section.id === 'listening')?.items.push({ id: 'storage' as never, href: '/profile/storage', icon: 'requests' });
+// Settings → Storage, a desktop row under Listening. The web lists it itself
+// since cassett-iran gained its own Storage page; add it only for older web code.
+const listening = PROFILE_NAV.find(section => section.id === 'listening');
+if (listening && !listening.items.some(item => item.href === '/profile/storage')) {
+  listening.items.push({ id: 'storage' as never, href: '/profile/storage', icon: 'requests' });
+}
 Object.assign(profileMessages.en.items, { storage: { title: 'Storage', subtitle: 'Downloads • Stems • Analysis' } });
 Object.assign(profileMessages.fa.items, { storage: { title: 'فضای ذخیره‌سازی', subtitle: 'دانلودها • استم‌ها • آنالیز' } });
 
