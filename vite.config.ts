@@ -33,6 +33,7 @@ const REPLACED: Record<string, string> = {
   'lib/track-download/hooks/useLocalDeviceTracks.ts': 'downloads/hooks.ts',
   'lib/library/hooks/useDownloadedTracks.ts': 'downloads/hooks.ts',
   'lib/playlist/hooks/useSaveToDevice.ts': 'downloads/hooks.ts',
+  'lib/offline/useTrackOffline.ts': 'downloads/useTrackOffline.ts',
   'components/media/header/HeaderActions.tsx': 'downloads/HeaderActions.tsx',
   'lib/context/notificationContext.tsx': 'downloads/notifications.tsx',
   'components/dj/Deck.tsx': 'downloads/Deck.tsx',
