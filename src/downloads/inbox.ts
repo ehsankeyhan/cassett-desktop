@@ -26,6 +26,13 @@ export const setInboxEnabled = (on: boolean) => {
 };
 export const unregisterInbox = () => api(URLS.NOTIFICATIONS_ENDPOINTS, { method: 'DELETE', body: JSON.stringify({ provider: 'INBOX', address: address() }) }).catch(() => null);
 
+type InboxMessage = Pull['notifications'][number]['payload'];
+let foreground: ((message: InboxMessage) => void) | undefined;
+export function subscribeInbox(handler: (message: InboxMessage) => void) {
+  foreground = handler;
+  return () => { if (foreground === handler) foreground = undefined; };
+}
+
 async function pull() {
   if (!Cookies.get('token') || !inboxEnabled()) return;
   const body = JSON.stringify({ address: address() });
@@ -36,7 +43,10 @@ async function pull() {
       batch = await api<Pull>('/api/notifications/inbox', { method: 'POST', body });
     }
     if (!batch) return;
-    for (const { payload } of batch.notifications) await invoke('notify', { title: payload.title, body: payload.body });
+    for (const { payload } of batch.notifications) {
+      if (foreground && document.visibilityState === 'visible' && document.hasFocus()) foreground(payload);
+      else await invoke('notify', { title: payload.title, body: payload.body });
+    }
     if (!batch.hasMore) return;
   }
 }

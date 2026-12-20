@@ -14,9 +14,11 @@ html[data-chrome="windows"] .window-chrome__lead { padding-left: 12px; }
 .window-chrome__arrows button:disabled { opacity: .45; cursor: default; }
 .window-chrome__arrows svg { width: 14px; height: 14px; fill: currentColor; }
 
-/* macOS: the sidebar box starts at 8px; its top 40px hold the window buttons and the arrows, and
-   the logo row is trimmed so there is no empty band under them. */
-html[data-chrome="mac"] .navigation { padding-top: 40px; }
+/* macOS: a band of its own along the whole top (--chrome-line tall) holds the window buttons, the
+   arrows, and drags the window. The sidebar and the page start under it, so the
+   menu never runs behind the window buttons. */
+html[data-chrome="mac"] .window-chrome { height: var(--chrome-line); }
+html[data-chrome="mac"] .app-container { height: calc(100vh - var(--chrome-line)); margin-top: var(--chrome-line); }
 html[data-chrome] .navigation__logo { height: 44px; min-height: 0; }
 html[data-chrome="mac"] .dj { top: var(--chrome-line); }
 
@@ -30,10 +32,6 @@ html[data-chrome="windows"] .dj { top: 32px; }
 .window-chrome__system button.window-chrome__close:hover { background: #c42b1c; color: #fff; }
 .window-chrome__system svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; shape-rendering: crispEdges; }
 
-/* Persian (right to left): the sidebar moves to the right, but the macOS window buttons stay top
-   left, over the page. So there the page, not the sidebar, gives up the top row. */
-html[dir="rtl"][data-chrome="mac"] .navigation { padding-top: 0; }
-html[dir="rtl"][data-chrome="mac"] .app-container { height: calc(100vh - 48px); margin-top: 48px; }
 .window-chrome, .window-chrome__lead { direction: ltr; }
 
 /* Windows: the menu button before Back and Forward. */
@@ -41,21 +39,10 @@ html[dir="rtl"][data-chrome="mac"] .app-container { height: calc(100vh - 48px); 
 .window-chrome__menu:hover { background: rgba(255, 255, 255, .1); color: #fff; }
 .window-chrome__menu svg { width: 16px; height: 16px; fill: currentColor; }
 
-/* The sidebar's top row, over its padding: drags the window (see useDragAreas). */
-.window-chrome__grip { position: absolute; top: 0; left: 0; width: 260px; height: 40px; z-index: 1; }
-html[data-chrome="windows"] .window-chrome__grip { display: none; }
-/* RTL: the sidebar is on the right; its padding top is 0 there, so no grip is needed. */
-html[dir="rtl"] .window-chrome__grip { display: none; }
+/* The top band drags the window now; the sidebar needs no grip of its own. */
+.window-chrome__grip { display: none; }
 /* macOS, DJ console: the band above it (where the window buttons sit) is all drag area. */
 html[data-chrome="mac"] body:has(.dj) .window-chrome { height: var(--chrome-line); }
-
-/* DJ Studio beside Back and Forward (the web's own button, smaller): always there, connection or not.
-   On macOS it has to end inside the 260px sidebar, so it is the turntable and "DJ". */
-.window-chrome__dj { display: inline-flex; margin-left: 10px; }
-.window-chrome__dj .dj-cta { height: 28px; gap: 5px; padding: 0 10px 0 4px; font-size: 12px; }
-.window-chrome__dj .dj-cta__deck { width: 22px; height: 22px; }
-.window-chrome__dj .dj-cta__label-text { font-size: 0; }
-.window-chrome__dj .dj-cta__label-text::after { content: "DJ"; font-size: 12px; }
 
 /* DJ console: one top row. Its readouts and knobs share the window's bar, after the window buttons
    and Back / Forward (and before minimise, maximise and close on Windows); no "Back to Cassett". */
@@ -67,8 +54,6 @@ html[data-chrome="windows"] body:has(.dj) .window-chrome { height: 36px; pointer
 html[data-chrome="windows"] body:has(.dj) .window-chrome__system { pointer-events: auto; height: 36px; }
 html[data-chrome="mac"] body:has(.dj) .window-chrome { height: 8px; }
 
-/* macOS: no full-width 38px drag band over pages: it sat on top of the page header and took the
-   clicks of the search box. The header's empty parts drag the window instead (useDragAreas). */
 
 /* The VPN / no-internet notice: under the window's top band, not over the window buttons and the
    drag strip, so its close button and the window both still answer. A card, not a sheet. */
@@ -86,3 +71,12 @@ html[data-chrome] .connectivity-banner { max-width: 640px; border-radius: 14px; 
    that really drag (the DJ browser, the media header) set `-webkit-user-drag` on their class. */
 a, img { -webkit-user-drag: none; }
 .shelf-grid, .shelf-grid * { touch-action: pan-x pan-y; }
+
+@font-face {
+  font-family: CassettCandara;
+  src: url('/fonts/Candarab.ttf') format('truetype');
+  font-weight: 700;
+  font-display: swap;
+}
+
+html[data-chrome] .connectivity-layer { top: var(--chrome-line); }

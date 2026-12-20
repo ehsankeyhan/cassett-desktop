@@ -125,6 +125,22 @@ fn saved_analysis(app: &tauri::AppHandle, query: &str) -> Option<Response<Vec<u8
     Some(response)
 }
 
+/// A cover from disk, or from the server and then kept on disk.
+async fn cached_image(app: &tauri::AppHandle, path: &str, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+    if let Some((kind, body)) = crate::image_cache::read(app, path) {
+        let mut response = Response::new(body);
+        if let Ok(value) = HeaderValue::from_str(&kind) { response.headers_mut().insert(header::CONTENT_TYPE, value); }
+        return response;
+    }
+    let response = forward(request).await;
+    if response.status().is_success() {
+        if let Some(kind) = response.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) {
+            crate::image_cache::write(app, path, kind, response.body());
+        }
+    }
+    response
+}
+
 pub async fn handle(app: tauri::AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     let origin = request.headers().get(header::ORIGIN).cloned();
     if let Some(origin) = &origin {
@@ -152,6 +168,10 @@ pub async fn handle(app: tauri::AppHandle, request: Request<Vec<u8>>) -> Respons
         serve_file(&file, request.headers().get(header::RANGE).and_then(|r| r.to_str().ok()))
     } else if let Some(answer) = from_media_cache(&request).await {
         answer
+    } else if let Some(path) = crate::image_cache::cacheable(request.method().as_str(), request.uri().path_and_query().map_or("", |p| p.as_str()))
+        .then(|| request.uri().path().to_owned())
+    {
+        cached_image(&app, &path, request).await
     } else {
         let response = forward(request).await;
         with_local_analysis(&app, response)

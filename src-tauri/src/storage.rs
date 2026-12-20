@@ -40,6 +40,7 @@ pub async fn storage_usage(app: AppHandle, library: State<'_, crate::library::Li
         .query_row("SELECT COALESCE(SUM(LENGTH(data)), 0), COUNT(*) FROM analysis", [], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)))
         .map_err(|e| e.to_string())?;
     let models = data(&app, "models").map(|d| size(&d)).unwrap_or_default();
+    let images = crate::image_cache::dir(&app).map(|d| size(&d)).unwrap_or_default();
     // Song files each have a `.mp3` and its queue entry; count songs, not files.
     let songs = std::fs::read_dir(data(&app, "downloads").unwrap_or_default()).into_iter().flatten().flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "mp3")).count() as u64;
@@ -48,6 +49,7 @@ pub async fn storage_usage(app: AppHandle, library: State<'_, crate::library::Li
         Usage { kind: "stems", bytes: stems.0, items: stems.1 },
         Usage { kind: "analysis", bytes: analysis.0, items: analysis.1 },
         Usage { kind: "models", bytes: models.0, items: models.1 },
+        Usage { kind: "images", bytes: images.0, items: images.1 },
     ])
 }
 
@@ -68,6 +70,7 @@ pub async fn storage_clear(app: AppHandle, kind: String) -> Result<(), String> {
             if let Some(dir) = data(&app, "models") { let _ = std::fs::remove_dir_all(dir); }
             Ok(())
         }
+        "images" => { crate::image_cache::clear(&app); Ok(()) }
         _ => Err("unknown kind".into()),
     }
 }

@@ -8,7 +8,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 /// The menu's words in the app's language, read from the cookie the page keeps.
 struct Words {
     about: &'static str, settings: &'static str, updates: &'static str, language: &'static str, log_out: &'static str,
-    file: &'static str, search: &'static str, downloads: &'static str, dj: &'static str, add_folder: &'static str,
+    file: &'static str, search: &'static str, downloads: &'static str, add_folder: &'static str,
     edit: &'static str, view: &'static str, actual: &'static str, zoom_in: &'static str, zoom_out: &'static str,
     back: &'static str, forward: &'static str,
     playback: &'static str, play: &'static str, next: &'static str, previous: &'static str, seek_forward: &'static str,
@@ -18,7 +18,7 @@ struct Words {
 
 const EN: Words = Words {
     about: "About Cassett", settings: "Settings…", updates: "Check for Updates…", language: "Language", log_out: "Log Out",
-    file: "File", search: "Search", downloads: "Downloads", dj: "DJ", add_folder: "Add Music Folder…",
+    file: "File", search: "Search", downloads: "Downloads", add_folder: "Add Music Folder…",
     edit: "Edit", view: "View", actual: "Actual Size", zoom_in: "Zoom In", zoom_out: "Zoom Out", back: "Go Back", forward: "Go Forward",
     playback: "Playback", play: "Play / Pause", next: "Next", previous: "Previous", seek_forward: "Seek Forward", seek_backward: "Seek Backward",
     shuffle: "Shuffle", repeat: "Repeat", volume_up: "Volume Up", volume_down: "Volume Down", mute: "Mute",
@@ -27,7 +27,7 @@ const EN: Words = Words {
 
 const FA: Words = Words {
     about: "درباره کاست", settings: "تنظیمات…", updates: "بررسی به‌روزرسانی…", language: "زبان", log_out: "خروج از حساب",
-    file: "فایل", search: "جستجو", downloads: "دانلودها", dj: "دی‌جی", add_folder: "افزودن پوشه موسیقی…",
+    file: "فایل", search: "جستجو", downloads: "دانلودها", add_folder: "افزودن پوشه موسیقی…",
     edit: "ویرایش", view: "نما", actual: "اندازه واقعی", zoom_in: "بزرگ‌نمایی", zoom_out: "کوچک‌نمایی", back: "برگشت", forward: "جلو",
     playback: "پخش", play: "پخش / توقف", next: "بعدی", previous: "قبلی", seek_forward: "جلو بردن", seek_backward: "عقب بردن",
     shuffle: "شافل", repeat: "تکرار", volume_up: "افزایش صدا", volume_down: "کاهش صدا", mute: "بی‌صدا",
@@ -35,8 +35,8 @@ const FA: Words = Words {
 };
 
 /// Ids the page acts on (see src/menu-bridge.tsx).
-pub const PAGE_ACTIONS: [&str; 16] = [
-    "settings", "log-out", "search", "downloads", "dj", "add-folder", "back", "forward",
+pub const PAGE_ACTIONS: [&str; 15] = [
+    "settings", "log-out", "search", "downloads", "add-folder", "back", "forward",
     "play", "next", "previous", "seek-forward", "seek-backward", "shuffle", "repeat", "mute",
 ];
 
@@ -75,7 +75,6 @@ pub fn build<R: Runtime>(app: &AppHandle<R>, locale: &str) -> tauri::Result<Menu
     let file = SubmenuBuilder::new(app, w.file)
         .item(&item(app, "search", w.search, Some("CmdOrCtrl+L"))?)
         .item(&item(app, "downloads", w.downloads, Some("CmdOrCtrl+Shift+D"))?)
-        .item(&item(app, "dj", w.dj, Some("CmdOrCtrl+D"))?)
         .separator()
         .item(&item(app, "add-folder", w.add_folder, Some("CmdOrCtrl+O"))?)
         .separator()

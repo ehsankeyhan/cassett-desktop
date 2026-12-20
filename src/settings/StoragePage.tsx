@@ -1,3 +1,5 @@
+import Button from '@/components/ui/Button';
+import { Sheet } from '@/components/ui/sheet';
 import { invoke } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useState } from 'react';
 import ProfileScreen from '@/components/profile/ProfileScreen';
@@ -5,26 +7,28 @@ import { useLocale } from '@/lib/i18n';
 import { toPersianDigits } from '@/lib/i18n/messages';
 
 /** Settings → Storage: what this app keeps on this computer, kind by kind, and a way to clear each. */
-type Kind = 'downloads' | 'stems' | 'analysis' | 'models';
+type Kind = 'downloads' | 'stems' | 'analysis' | 'models' | 'images';
 type Usage = { kind: Kind; bytes: number; items: number };
 
 const WORDS = {
   en: {
-    title: 'Storage', total: 'Used on this Mac', clear: 'Clear', clearing: 'Clearing…', cancel: 'Cancel', empty: 'Nothing stored',
+    title: 'Storage', total: 'Used on this device', clear: 'Clear', clearing: 'Clearing…', cancel: 'Cancel', empty: 'Nothing stored',
     kinds: {
-      downloads: { name: 'Downloaded songs', note: 'Play offline in the player and the DJ.', unit: 'songs', confirm: 'Remove every downloaded song from this Mac? They stay in your library and can be downloaded again.' },
+      downloads: { name: 'Downloaded songs', note: 'Play offline in the player and the DJ.', unit: 'songs', confirm: 'Remove every downloaded song from this device? They stay in your library and can be downloaded again.' },
       stems: { name: 'Stems', note: 'Separated vocals, drums, bass and melody, ready on load.', unit: 'songs', confirm: 'Remove every saved stem? Songs can be separated again in the DJ.' },
-      analysis: { name: 'Track analysis', note: 'Tempo, key, energy and vocals worked out on this Mac.', unit: 'songs', confirm: 'Forget the analysis of every song? It can be run again.' },
+      analysis: { name: 'Track analysis', note: 'Tempo, key, energy and vocals worked out on this device.', unit: 'songs', confirm: 'Forget the analysis of every song? It can be run again.' },
       models: { name: 'Model files', note: 'Downloaded once for stems and analysis.', unit: 'files', confirm: 'Remove the model files? They download again the next time they are needed.' },
+      images: { name: 'Image cache', note: 'Covers kept so they show at once instead of loading again.', unit: 'images', confirm: 'Clear the image cache? Covers load again from the internet as you browse.' },
     },
   },
   fa: {
-    title: 'فضای ذخیره‌سازی', total: 'فضای استفاده‌شده روی این مک', clear: 'پاک کردن', clearing: 'در حال پاک کردن…', cancel: 'انصراف', empty: 'چیزی ذخیره نشده',
+    title: 'فضای ذخیره‌سازی', total: 'فضای استفاده‌شده روی این دستگاه', clear: 'پاک کردن', clearing: 'در حال پاک کردن…', cancel: 'انصراف', empty: 'چیزی ذخیره نشده',
     kinds: {
-      downloads: { name: 'آهنگ‌های دانلودشده', note: 'برای پخش آفلاین در پلیر و DJ.', unit: 'آهنگ', confirm: 'همه‌ی آهنگ‌های دانلودشده از این مک حذف بشن؟ توی کتابخونه‌ت می‌مونن و دوباره می‌شه دانلودشون کرد.' },
+      downloads: { name: 'آهنگ‌های دانلودشده', note: 'برای پخش آفلاین در پلیر و DJ.', unit: 'آهنگ', confirm: 'همه‌ی آهنگ‌های دانلودشده از این دستگاه حذف بشن؟ توی کتابخونه‌ت می‌مونن و دوباره می‌شه دانلودشون کرد.' },
       stems: { name: 'استم‌ها', note: 'وکال، درامز، بیس و ملودیِ جداشده، آماده موقع لود.', unit: 'آهنگ', confirm: 'همه‌ی استم‌های ذخیره‌شده حذف بشن؟ دوباره می‌شه توی DJ جداشون کرد.' },
-      analysis: { name: 'آنالیز آهنگ‌ها', note: 'تمپو، کلید، انرژی و وکال که روی این مک محاسبه شده.', unit: 'آهنگ', confirm: 'آنالیز همه‌ی آهنگ‌ها پاک بشه؟ دوباره می‌شه آنالیز کرد.' },
+      analysis: { name: 'آنالیز آهنگ‌ها', note: 'تمپو، کلید، انرژی و وکال که روی این دستگاه محاسبه شده.', unit: 'آهنگ', confirm: 'آنالیز همه‌ی آهنگ‌ها پاک بشه؟ دوباره می‌شه آنالیز کرد.' },
       models: { name: 'فایل‌های مدل', note: 'یک بار برای استم و آنالیز دانلود می‌شن.', unit: 'فایل', confirm: 'فایل‌های مدل حذف بشن؟ دفعه‌ی بعد که لازم باشن دوباره دانلود می‌شن.' },
+      images: { name: 'کش تصاویر', note: 'کاورها نگه داشته می‌شن تا فوری نمایش داده بشن و دوباره لود نشن.', unit: 'تصویر', confirm: 'کش تصاویر پاک بشه؟ کاورها موقع گشتن دوباره از اینترنت لود می‌شن.' },
     },
   },
 };
@@ -62,7 +66,7 @@ function Storage() {
           {usage && total > 0 && (
             <div className="mt-3 flex h-2 overflow-hidden rounded-full bg-white/10" aria-hidden="true">
               {usage.filter(u => u.bytes).map((u, i) => (
-                <span key={u.kind} style={{ width: `${(u.bytes / total) * 100}%`, background: ['#d1fe17', '#4fd8ff', '#ff8a00', '#ff5c9a'][i % 4] }} />
+                <span key={u.kind} style={{ width: `${(u.bytes / total) * 100}%`, background: storageColors[i % storageColors.length] }} />
               ))}
             </div>
           )}
@@ -71,37 +75,36 @@ function Storage() {
           const words = t.kinds[u.kind];
           return (
             <div key={u.kind} className="flex items-center gap-4 rounded-2xl bg-white/5 p-4">
-              <span className="size-2.5 shrink-0 rounded-full" style={{ background: ['#d1fe17', '#4fd8ff', '#ff8a00', '#ff5c9a'][i % 4] }} aria-hidden="true" />
+              <span className="size-2.5 shrink-0 rounded-full" style={{ background: storageColors[i % storageColors.length] }} aria-hidden="true" />
               <div className="min-w-0 flex-1">
                 <p className="font-semibold text-font">{words.name}</p>
                 <p className="text-xs text-font-secondary">{words.note}</p>
                 <p className="mt-1 text-sm text-font">{u.bytes ? `${bytes(u.bytes, fa)} · ${count(u.items)} ${words.unit}` : t.empty}</p>
               </div>
-              <button type="button" disabled={!u.bytes || clearing !== null} onClick={() => setAsking(u.kind)}
-                className="rounded-full border border-red-400/60 px-4 py-1.5 text-sm font-semibold text-red-400 disabled:opacity-30">
-                {clearing === u.kind ? t.clearing : t.clear}
-              </button>
+              <Button variant="secondary" disabled={!u.bytes || clearing !== null} onClick={() => setAsking(u.kind)}>{clearing === u.kind ? t.clearing : t.clear}</Button>
             </div>
           );
         })}
       </div>
       {asking && (
-        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" onClick={e => { if (e.target === e.currentTarget) setAsking(null); }}>
-          <div className="w-full max-w-sm rounded-2xl bg-[#1c1c1c] p-5">
+        <Sheet variant="confirmation" open onClose={() => setAsking(null)} ariaLabel={t.kinds[asking].name}>
+          <div className="p-5">
             <p className="font-bold text-font">{t.kinds[asking].name}</p>
             <p className="mt-2 text-sm text-font-secondary">{t.kinds[asking].confirm}</p>
             <div className="mt-5 flex justify-end gap-3">
-              <button type="button" className="rounded-full px-4 py-1.5 text-sm text-font" onClick={() => setAsking(null)}>{t.cancel}</button>
-              <button type="button" className="rounded-full bg-red-500 px-4 py-1.5 text-sm font-semibold text-white" onClick={() => void clear(asking)}>{t.clear}</button>
+              <Button variant="secondary" onClick={() => setAsking(null)}>{t.cancel}</Button>
+              <Button variant="danger" onClick={() => void clear(asking)}>{t.clear}</Button>
             </div>
           </div>
-        </div>
+        </Sheet>
       )}
     </ProfileScreen>
   );
 }
 
 /** A page the router calls: it renders the screen rather than running its hooks itself. */
+const storageColors = ['brand', 'secondary', 'info', 'warning', 'success'].map(name => `var(--color-${name})`);
+
 export default function StoragePage() {
   return <Storage />;
 }

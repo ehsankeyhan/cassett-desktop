@@ -2,7 +2,6 @@ import { listen } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { clock } from '@/components/dj/controls';
 import CircleProgress from '@/components/ui/CircleProgress';
-import { useFavorite } from '@/lib/actions/favorites';
 import { useAuth } from '@/lib/context/authContext';
 import type { DjController } from '@/lib/dj/control/controller';
 import type { DjEngine, DjTrack } from '@/lib/dj/engine';
@@ -11,11 +10,8 @@ import { fetchCollection, fetchFeatures, fetchLibrary, searchTracks, type DjColl
 import { useFreeAccess } from '@/lib/free-access/FreeAccessProvider';
 import { useLocale, useMessages } from '@/lib/i18n';
 import { djMessages } from '@/lib/i18n/messages/dj';
-import { isFavorited, resolveFavoriteTarget } from '@/lib/library/favorites';
 import { trackKey } from '@/lib/media/trackColumns';
-import FavoriteFill from '@/public/icons/favorite-fill.svg';
-import FavoriteIcon from '@/public/icons/favorite.svg';
-import DownloadedIcon from '@/public/icons/downloaded.svg';
+import DownloadedIcon from '@/public/icons/circle-dawnloaded.svg';
 import SongIcon from '@/public/icons/song.svg';
 import { addTrack, addTracks, pauseDownloads, resumeDownloads, useDownloads, type DownloadItem } from '../downloads/store';
 import { toLocalTrack, type LocalRow } from './library';
@@ -41,8 +37,8 @@ const WORDS = {
     queue: 'Queue', addAllToQueue: 'Add all to queue', allQueued: 'All in the queue', addToQueue: 'Add to queue', playNext: 'Play next (Shift-click)', queued: 'In the queue', removeFromQueue: 'Remove from queue', clearQueue: 'Clear queue', queueEmpty: 'Press + on any song to line it up. AutoMix plays the queue first.', dragToReorder: 'Drag to reorder',
     downloaded: 'Downloaded', folders: 'Folders on this Mac', addFolder: 'Add folder', rescan: 'Rescan', remove: 'Remove from list',
     saved: 'Saved playlists', onThisMac: 'On this Mac', downloadAll: 'Download all', downloadingAll: 'Downloading…', allDownloaded: 'All downloaded',
-    download: 'Download', downloading: 'Downloading', inDownloads: 'Downloaded', favorite: 'Add to favorites', unfavorite: 'Remove from favorites',
-    sortBy: 'Sort by', filters: { fav: 'Favorites only', analysed: 'Analysed only', stems: 'With stems only' }, nothingMatches: 'Nothing matches these filters',
+    download: 'Download', downloading: 'Downloading', inDownloads: 'Downloaded',
+    sortBy: 'Sort by', filters: { analysed: 'Analysed only', stems: 'With stems only' }, nothingMatches: 'Nothing matches these filters',
     stems: 'Stems ready', analysed: 'Analysed', analyse: 'Analyse', analyseAll: 'Analyse all', analysing: 'Analysing…', offline: 'Offline: your downloads and folders still work.',
     localPlaylists: 'Local playlists', newPlaylist: 'New playlist', playlistName: 'Playlist name', rename: 'Rename', deletePlaylist: 'Delete playlist', emptyPlaylist: 'Right-click a song, or drag it here, to add it to this playlist.',
     addToLast: (name: string) => `Add to “${name}”`, addToPlaylist: 'Add to playlist', removeFromPlaylist: 'Remove from playlist', loadA: 'Load on deck A', loadB: 'Load on deck B', playNextItem: 'Play next',
@@ -54,8 +50,8 @@ const WORDS = {
     queue: 'صف پخش', addAllToQueue: 'همه به صف', allQueued: 'همه توی صف هستن', addToQueue: 'افزودن به صف', playNext: 'پخش بعدی (Shift-کلیک)', queued: 'توی صف هست', removeFromQueue: 'حذف از صف', clearQueue: 'پاک کردن صف', queueEmpty: 'روی + هر آهنگ بزن تا بره توی صف. AutoMix اول صف رو پخش می‌کنه.', dragToReorder: 'بکش تا جابجا بشه',
     downloaded: 'دانلود شده‌ها', folders: 'پوشه‌های این مک', addFolder: 'افزودن پوشه', rescan: 'بازخوانی', remove: 'حذف از لیست',
     saved: 'پلی‌لیست‌های ذخیره‌شده', onThisMac: 'روی این مک', downloadAll: 'دانلود همه', downloadingAll: 'در حال دانلود…', allDownloaded: 'همه دانلود شده',
-    download: 'دانلود', downloading: 'در حال دانلود', inDownloads: 'دانلود شده', favorite: 'افزودن به علاقه‌مندی‌ها', unfavorite: 'حذف از علاقه‌مندی‌ها',
-    sortBy: 'مرتب‌سازی با', filters: { fav: 'فقط علاقه‌مندی‌ها', analysed: 'فقط آنالیز شده‌ها', stems: 'فقط با استم' }, nothingMatches: 'چیزی با این فیلترها پیدا نشد',
+    download: 'دانلود', downloading: 'در حال دانلود', inDownloads: 'دانلود شده',
+    sortBy: 'مرتب‌سازی با', filters: { analysed: 'فقط آنالیز شده‌ها', stems: 'فقط با استم' }, nothingMatches: 'چیزی با این فیلترها پیدا نشد',
     stems: 'استم آماده است', analysed: 'آنالیز شده', analyse: 'آنالیز', analyseAll: 'آنالیز همه', analysing: 'در حال آنالیز…', offline: 'آفلاین هستی: دانلودها و پوشه‌ها کار می‌کنن.',
     localPlaylists: 'پلی‌لیست‌های لوکال', newPlaylist: 'پلی‌لیست جدید', playlistName: 'اسم پلی‌لیست', rename: 'تغییر نام', deletePlaylist: 'حذف پلی‌لیست', emptyPlaylist: 'روی یه آهنگ راست‌کلیک کن، یا بکشش اینجا، تا به این پلی‌لیست اضافه بشه.',
     addToLast: (name: string) => `افزودن به «${name}»`, addToPlaylist: 'افزودن به پلی‌لیست', removeFromPlaylist: 'حذف از پلی‌لیست', loadA: 'لود روی دک A', loadB: 'لود روی دک B', playNextItem: 'پخش بعدی',
@@ -66,11 +62,15 @@ const WORDS = {
 
 type SortKey = 'name' | 'artist' | 'bpm' | 'key' | 'time';
 type Sort = { by: SortKey; up: boolean } | null;
-type Filters = { fav: boolean; analysed: boolean; stems: boolean };
+type Filters = { analysed: boolean; stems: boolean };
 const VIEW_KEY = 'cassett:dj-browser-view';
 const readView = (): { sort: Sort; filters: Filters } => {
-  const none = { sort: null, filters: { fav: false, analysed: false, stems: false } };
-  try { return { ...none, ...JSON.parse(localStorage.getItem(VIEW_KEY) ?? '{}') }; } catch { return none; }
+  const none = { sort: null, filters: { analysed: false, stems: false } };
+  try {
+    const saved = { ...none, ...JSON.parse(localStorage.getItem(VIEW_KEY) ?? '{}') };
+    // Older saves carry the favourites filter the web no longer has.
+    return { sort: saved.sort, filters: { analysed: !!saved.filters?.analysed, stems: !!saved.filters?.stems } };
+  } catch { return none; }
 };
 // Keys sort round the Camelot wheel (1A, 1B, 2A…), so neighbours that mix well sit together.
 const camelotRank = (label: string | undefined) => {
@@ -88,20 +88,6 @@ const sortValue = (track: DjTrack, by: SortKey): string | number | null => {
 };
 
 const sourceKey = (s: Source) => s.kind === 'folder' ? `folder:${s.folder.id}` : s.kind === 'local-playlist' ? `local-playlist:${s.playlist.id}` : s.kind === 'playlist' ? `playlist:${s.collection.id}` : s.kind;
-
-/** A catalog song's star, the web's own favourite control. */
-function Star({ track, label }: { track: DjTrack; label: { on: string; off: string } }) {
-  const data = useMemo(() => ({ id: track.id, type: 'track' }), [track.id]);
-  const { isFavorite, toggle, target } = useFavorite(data);
-  if (!target) return <span />;
-  return (
-    <button type="button" className="dj-row-star" data-on={isFavorite} aria-pressed={isFavorite}
-      aria-label={isFavorite ? label.on : label.off} title={isFavorite ? label.on : label.off}
-      onClick={event => { event.stopPropagation(); void toggle(); }}>
-      {isFavorite ? <FavoriteFill /> : <FavoriteIcon />}
-    </button>
-  );
-}
 
 /** Download state of one catalog song, with the button that starts it. */
 function DownloadCell({ track, row, t }: { track: DjTrack; row: DownloadItem | undefined; t: typeof WORDS.en }) {
@@ -133,7 +119,7 @@ function DownloadCell({ track, row, t }: { track: DjTrack; row: DownloadItem | u
 
 /**
  * The console's library, for the desktop: the web's sources plus downloads that play offline and
- * folders on this computer, a favourite star and download control on catalog rows, and tags for
+ * folders on this computer, a download control on catalog rows, and tags for
  * songs that have stems or an analysis ready.
  */
 export default function Browser({ engine, control, token, onLoad, onListChange }: {
@@ -242,11 +228,9 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
   }, [source, query, library, token, locale, source.kind === 'downloaded' ? downloadedKey : '', source.kind === 'queue' ? queue : null, source.kind === 'local-playlist' ? playlists : null, scan === null, knownSongs.analysed.size]);
 
   const all = useMemo(() => [...localHits, ...tracks.filter(x => !localHits.some(h => h.id === x.id))], [localHits, tracks]);
-  const { userData: favoritesOf } = useAuth();
   const visible = useMemo(() => {
     const { sort, filters } = view;
     let list = compatibleOnly && masterKey ? all.filter(x => ['same', 'compatible'].includes(relationOf(x))) : all;
-    if (filters.fav) list = list.filter(x => !isLocal(x) && isFavorited(favoritesOf, resolveFavoriteTarget({ id: x.id, type: 'track' })));
     if (filters.analysed) list = list.filter(x => !!x.features?.bpm || knownSongs.analysed.has(x.id));
     if (filters.stems) list = list.filter(x => knownSongs.stems.has(x.id));
     if (!sort) return list;
@@ -257,8 +241,8 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
       return (sort.up ? d : -d) || a.i - b.i;
     }).map(r => r.x);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [all, view, compatibleOnly, masterKey, favoritesOf, knownSongs]);
-  const filtering = view.filters.fav || view.filters.analysed || view.filters.stems;
+  }, [all, view, compatibleOnly, masterKey, knownSongs]);
+  const filtering = view.filters.analysed || view.filters.stems;
   useEffect(() => { onListChange(visible); }, [visible, onListChange]);
 
   // Sources in the order the listener reaches for them.
@@ -282,7 +266,6 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
       return now.name === current.playlist.name && now.tracks === current.playlist.tracks ? current : { kind: 'local-playlist', playlist: now };
     });
   }, [localPlaylists]);
-  const isFavoritePlaylist = (collection: DjCollection) => isFavorited(userData, resolveFavoriteTarget(collection.raw));
 
   // The controller's browse knob and load buttons work on this selection.
   const [selected, setSelected] = useState(0);
@@ -431,14 +414,12 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
     return null;
   };
   const empty = source.kind === 'queue' ? t.queueEmpty : source.kind === 'downloaded' ? t.noDownloads : source.kind === 'folder' ? (source.folder.missing ? t.missing : t.emptyFolder) : source.kind === 'local-playlist' ? t.emptyPlaylist : m.browser.empty;
-  const stars = { on: t.unfavorite, off: t.favorite };
 
   return (
     <section className="dj-browser dj-browser--desktop" aria-label={m.browser.search}>
       <nav className="dj-browser__tree">
         {sources.map((next, i) => {
           const title = heading(next, i);
-          const favorite = next.kind === 'playlist' && isFavoritePlaylist(next.collection);
           return (
             <span key={sourceKey(next)}>
               {title && <h3>{title}</h3>}
@@ -467,7 +448,6 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
                   </svg>
                 )}
                 <span className="dj-source-label">{label(next)}</span>
-                {favorite && <FavoriteFill className="dj-source-star" aria-label={t.unfavorite} />}
                 {next.kind === 'queue' && queue.length > 0 && <span className="dj-source-count">{queue.length}</span>}
                 {next.kind === 'downloaded' && downloadedTracks.length > 0 && <span className="dj-source-count">{downloadedTracks.length}</span>}
                 {next.kind === 'folder' && <span className="dj-source-count">{next.folder.tracks}</span>}
@@ -509,7 +489,6 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
             );
           })()}
           <span className="dj-filters" role="group">
-            <button type="button" data-on={view.filters.fav} aria-pressed={view.filters.fav} title={t.filters.fav} aria-label={t.filters.fav} onClick={() => flip('fav')}><FavoriteFill aria-hidden="true" /></button>
             <button type="button" data-on={view.filters.analysed} aria-pressed={view.filters.analysed} title={t.filters.analysed} aria-label={t.filters.analysed} onClick={() => flip('analysed')}>A</button>
             <button type="button" data-on={view.filters.stems} aria-pressed={view.filters.stems} title={t.filters.stems} aria-label={t.filters.stems} onClick={() => flip('stems')}>S</button>
           </span>
@@ -541,7 +520,7 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
         </div>
         <div className="dj-table dj-table--desktop" role="table" ref={listRef} data-focus={focus === 'tracks'}>
           <div className="dj-table__head" role="row">
-            <span /><span /><span><button type="button" className="dj-sort" data-on={view.sort?.by === 'name' || undefined} title={`${t.sortBy} ${m.browser.name}`} onClick={() => sortBy('name')}>{m.browser.name}{view.sort?.by === 'name' ? (view.sort.up ? ' ↑' : ' ↓') : ''}</button></span><span><button type="button" className="dj-sort" data-on={view.sort?.by === 'artist' || undefined} title={`${t.sortBy} ${m.browser.artist}`} onClick={() => sortBy('artist')}>{m.browser.artist}{view.sort?.by === 'artist' ? (view.sort.up ? ' ↑' : ' ↓') : ''}</button></span><span><button type="button" className="dj-sort" data-on={view.sort?.by === 'bpm' || undefined} title={`${t.sortBy} ${m.browser.bpm}`} onClick={() => sortBy('bpm')}>{m.browser.bpm}{view.sort?.by === 'bpm' ? (view.sort.up ? ' ↑' : ' ↓') : ''}</button></span><span><button type="button" className="dj-sort" data-on={view.sort?.by === 'key' || undefined} title={`${t.sortBy} ${m.browser.key}`} onClick={() => sortBy('key')}>{m.browser.key}{view.sort?.by === 'key' ? (view.sort.up ? ' ↑' : ' ↓') : ''}</button></span><span><button type="button" className="dj-sort" data-on={view.sort?.by === 'time' || undefined} title={`${t.sortBy} ${m.browser.time}`} onClick={() => sortBy('time')}>{m.browser.time}{view.sort?.by === 'time' ? (view.sort.up ? ' ↑' : ' ↓') : ''}</button></span><span />
+            <span /><span><button type="button" className="dj-sort" data-on={view.sort?.by === 'name' || undefined} title={`${t.sortBy} ${m.browser.name}`} onClick={() => sortBy('name')}>{m.browser.name}{view.sort?.by === 'name' ? (view.sort.up ? ' ↑' : ' ↓') : ''}</button></span><span><button type="button" className="dj-sort" data-on={view.sort?.by === 'artist' || undefined} title={`${t.sortBy} ${m.browser.artist}`} onClick={() => sortBy('artist')}>{m.browser.artist}{view.sort?.by === 'artist' ? (view.sort.up ? ' ↑' : ' ↓') : ''}</button></span><span><button type="button" className="dj-sort" data-on={view.sort?.by === 'bpm' || undefined} title={`${t.sortBy} ${m.browser.bpm}`} onClick={() => sortBy('bpm')}>{m.browser.bpm}{view.sort?.by === 'bpm' ? (view.sort.up ? ' ↑' : ' ↓') : ''}</button></span><span><button type="button" className="dj-sort" data-on={view.sort?.by === 'key' || undefined} title={`${t.sortBy} ${m.browser.key}`} onClick={() => sortBy('key')}>{m.browser.key}{view.sort?.by === 'key' ? (view.sort.up ? ' ↑' : ' ↓') : ''}</button></span><span><button type="button" className="dj-sort" data-on={view.sort?.by === 'time' || undefined} title={`${t.sortBy} ${m.browser.time}`} onClick={() => sortBy('time')}>{m.browser.time}{view.sort?.by === 'time' ? (view.sort.up ? ' ↑' : ' ↓') : ''}</button></span><span />
           </div>
           {visible.map((track, rowIndex) => {
             const key = trackKey(track.features);
@@ -568,7 +547,6 @@ export default function Browser({ engine, control, token, onLoad, onListChange }
                     <button type="button" data-loaded={track.id === onA || undefined} onClick={() => onLoad(0, track)} aria-label={`Load ${track.name} on deck A`}>A</button>
                     <button type="button" data-loaded={track.id === onB || undefined} onClick={() => onLoad(1, track)} aria-label={`Load ${track.name} on deck B`}>B</button>
                   </span>
-                  {local ? <span /> : <Star track={track} label={stars} />}
                   <span dir="auto" className="dj-table__name">
                     {track.name}
                     {knownSongs.stems.has(track.id) && <b className="dj-row-tag" title={t.stems}>S</b>}

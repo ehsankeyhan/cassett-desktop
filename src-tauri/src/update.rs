@@ -4,9 +4,9 @@
 //! publishes next to the installers), and a second dialog offers to restart into it.
 //! Checked at every launch, and from Cassett → Check for Updates.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_updater::UpdaterExt;
 
@@ -16,7 +16,7 @@ pub const PLATFORM: &str = "desktop";
 /// One check at a time: a launch check and a menu click do not open two dialogs.
 static BUSY: AtomicBool = AtomicBool::new(false);
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase")]
 struct UpdateBlock {
     #[serde(default)]
@@ -55,6 +55,31 @@ static LOCALE_FA: AtomicBool = AtomicBool::new(false);
 pub fn set_locale(locale: &str) { LOCALE_FA.store(locale == "fa", SeqCst); }
 fn words() -> &'static Words { if LOCALE_FA.load(SeqCst) { &FA } else { &EN } }
 
+/// What the window draws its brand dot (Profile) and its Settings "Check for update" row from.
+/// Kept after the dialog is closed: "Later" hides the dialog, not the news.
+#[derive(Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStatus { pub available: bool, pub version: Option<String>, pub current: String, pub force: bool }
+
+static STATUS: std::sync::Mutex<Option<UpdateStatus>> = std::sync::Mutex::new(None);
+pub const STATUS_EVENT: &str = "update-status";
+
+fn publish(app: &AppHandle, block: &UpdateBlock, mine: &str) -> bool {
+    let available = !block.uptodate && block.current_version.as_deref().is_some_and(|v| is_newer(v, mine));
+    let status = UpdateStatus { available, version: block.current_version.clone(), current: mine.to_string(), force: block.force_update };
+    *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(status.clone());
+    let _ = app.emit(STATUS_EVENT, status);
+    available
+}
+
+/// Debug builds only: `CASSETT_FORCE_UPDATE=1` pretends Cassett offers 9.9.9.
+fn debug_override(block: UpdateBlock) -> UpdateBlock {
+    if cfg!(debug_assertions) && std::env::var("CASSETT_FORCE_UPDATE").is_ok_and(|v| v == "1") {
+        return UpdateBlock { uptodate: false, force_update: false, current_version: Some("9.9.9".into()), description: block.description.or(Some("Debug: forced update".into())) };
+    }
+    block
+}
+
 /// Asks Cassett, then the user. `manual` also says so when there is nothing new.
 pub fn check(app: AppHandle, manual: bool) {
     if BUSY.swap(true, SeqCst) { return; }
@@ -68,11 +93,10 @@ async fn run(app: &AppHandle, manual: bool) {
     let w = words();
     let mine = app.package_info().version.to_string();
     let block = match ask_cassett(&mine).await {
-        Ok(block) => block,
+        Ok(block) => debug_override(block),
         Err(_) => { if manual { tell(app, w.failed, None); } return; }
     };
-    let newer = block.current_version.as_deref().is_some_and(|v| is_newer(v, &mine));
-    if block.uptodate || !newer {
+    if !publish(app, &block, &mine) {
         if manual { tell(app, w.current, Some(&w.current_body.replace("{version}", &mine))); }
         return;
     }
@@ -153,6 +177,17 @@ fn notify(app: &AppHandle, text: &str) {
 
 #[tauri::command]
 pub fn update_check(app: AppHandle, manual: bool) { check(app, manual); }
+
+/// The last answer, or a quiet fresh one (no dialog) when there is none yet.
+#[tauri::command]
+pub async fn update_status(app: AppHandle) -> UpdateStatus {
+    if let Some(status) = STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone() { return status; }
+    let mine = app.package_info().version.to_string();
+    match ask_cassett(&mine).await {
+        Ok(block) => { publish(&app, &debug_override(block), &mine); STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default() }
+        Err(_) => UpdateStatus { current: mine, ..Default::default() },
+    }
+}
 
 #[cfg(test)]
 mod tests {

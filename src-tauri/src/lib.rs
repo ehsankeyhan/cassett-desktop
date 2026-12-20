@@ -15,6 +15,7 @@ mod media_session;
 mod midi;
 mod models;
 mod stems;
+mod image_cache;
 mod storage;
 
 const BUFFER_FRAMES: u32 = 256;
@@ -196,6 +197,7 @@ pub fn run() {
             menu::menu_popup,
             menu::menu_action,
             update::update_check,
+            update::update_status,
         ])
         .build(tauri::generate_context!())
         .expect("build app")

@@ -3,8 +3,8 @@ import Original from '@/components/media/header/HeaderActions.tsx?original';
 import { Button } from '@/components/ui';
 import CircleProgress from '@/components/ui/CircleProgress';
 import { useFreeAccess } from '@/lib/free-access/FreeAccessProvider';
-import CircleCheckIcon from '@/public/icons/circle-check.svg';
-import CircleDownloadIcon from '@/public/icons/circle-dawnloaded.svg';
+import CircleCheckIcon from '@/public/icons/circle-dawnloaded.svg';
+import CircleDownloadIcon from '@/public/icons/circle-dawnload.svg';
 import { go } from '../next/router';
 import { addTracks, toNewItem, useDownloads } from './store';
 

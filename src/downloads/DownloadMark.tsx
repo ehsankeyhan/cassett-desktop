@@ -1,3 +1,4 @@
+import DownloadedIcon from '@/public/icons/circle-dawnloaded.svg';
 import CircleProgress from '@/components/ui/CircleProgress';
 import { useDownloads } from './store';
 
@@ -8,7 +9,7 @@ export default function DownloadMark({ id }: { id?: unknown }) {
   if (row?.status === 'completed') {
     return (
       <span aria-label="Downloaded" title="Downloaded" style={style}>
-        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="8" fill="#afff00" /><path d="M4.5 8.3 7 10.7l4.6-5" fill="none" stroke="#111" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        <DownloadedIcon width="14" height="14" aria-hidden="true" />
       </span>
     );
   }

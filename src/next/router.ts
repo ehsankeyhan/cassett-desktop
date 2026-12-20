@@ -14,6 +14,11 @@ const crossesDj = (to: string) => (to.split(/[?#]/)[0] === '/dj') !== (location.
 export function go(to: string, replace = false) {
   const target = new URL(to, location.href);
   if (target.origin !== location.origin) { window.open(target.href, '_blank'); return; }
+  // These Next pages require server composition without a desktop API.
+  if (/^\/(?:affiliate|section|latest-dj-mixes|new-albums|what-people-are-listening-to)(?:\/|$)/.test(target.pathname)) {
+    window.open('https://cassett.app' + target.pathname + target.search + target.hash, '_blank');
+    return;
+  }
   if (crossesDj(target.pathname)) { location.assign(target.pathname + target.search); return; }
   history[replace ? 'replaceState' : 'pushState'](null, '', target.pathname + target.search + target.hash);
   notify();

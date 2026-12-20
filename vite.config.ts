@@ -41,6 +41,7 @@ const REPLACED: Record<string, string> = {
   'components/dj/Browser.tsx': 'dj/Browser.tsx',
   'components/navigation/Navigator.tsx': 'next/no-navigator.tsx',
   'components/sections/DownloadAppsHeaderCta.tsx': 'next/no-download-apps.tsx',
+  'components/my-library/shell/LibraryShell.tsx': 'next/library-shell.tsx',
   'components/sections/DjStudioHeaderCta.tsx': 'next/no-dj-studio.tsx',
 };
 const replacements = () => ({
@@ -74,6 +75,7 @@ export default defineConfig({
   resolve: {
     // One React: the shared code and this entry must resolve the same copy.
     alias: [
+      { find: 'next/font/local', replacement: shim('next/font.ts') },
       // The screens are shared; what makes the sound is not. Browsers would need the web engine,
       // so `npm run dev` without the window no longer plays: use `npm run tauri dev`.
       { find: '@/lib/dj/engine', replacement: resolve(__dirname, 'src/rust-engine.ts') },
@@ -85,6 +87,7 @@ export default defineConfig({
       { find: /^@serwist\/turbopack\/react$/, replacement: shim('shell-stubs.ts') },
       { find: /^js-cookie$/, replacement: shim('next/cookie.ts') },
       { find: '@/lib/server/internalUrl', replacement: shim('next/internal-url.ts') },
+      { find: '@/server/domain/seo/page-seo', replacement: shim('server/metadata.ts') },
       { find: '@/server/domain/auth/session', replacement: shim('server/session.ts') },
       { find: '@/server/domain/users/profileTransactions', replacement: shim('server/profile.ts') },
       { find: '@/server/domain/referrals/service', replacement: shim('server/referrals.ts') },
@@ -117,7 +120,7 @@ export default defineConfig({
       plugins: [fromWeb('tailwindcss')({ config: {
         // Tailwind's own loader reads the TypeScript config on any Node version.
         ...fromWeb('tailwindcss/loadConfig')(`${web}/tailwind.config.ts`),
-        content: ['components', 'app', 'lib', 'styles'].map(dir => `${web}/${dir}/**/*.{js,ts,jsx,tsx,mdx,css}`),
+        content: ['components', 'app', 'lib', 'styles'].map(dir => `${web}/${dir}/**/*.{js,ts,jsx,tsx,mdx,css}`).concat(normalizePath(__dirname) + "/src/**/*.{js,ts,jsx,tsx}"),
       } })],
     },
   },

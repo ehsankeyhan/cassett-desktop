@@ -1,8 +1,10 @@
+import Button from '@/components/ui/Button';
+import { Sheet } from '@/components/ui/sheet';
 import { useState } from 'react';
 import { useLocale } from '@/lib/i18n';
 import { coverOf, FALLBACK_COVER, pauseDownloads, removeDownloads, resumeDownloads, useDownloads, type DownloadItem } from './store';
 
-const ACCENT = '#afff00', DANGER = '#ff5c5c';
+const ACCENT = 'var(--color-brand)', DANGER = 'var(--color-danger)';
 const WORDS = {
   en: { title: 'Downloads Queue', done: 'done', downloading: 'downloading', waiting: 'waiting', paused: 'paused', failed: 'failed', inQueue: 'in queue', queuePaused: 'Queue paused', nothing: 'Nothing downloading', pauseAll: 'Pause all', resumeAll: 'Resume all', clear: 'Clear queue', clearDone: 'Clear finished items', empty: 'Your queue is empty', emptyBody: 'Downloads you start from a song, album or playlist show up here.', confirm: 'Clear download queue?', confirmBody: 'Pending and paused downloads will be removed from the queue. Songs already downloaded stay.', cancel: 'Cancel', clearNow: 'Clear', pause: 'Pause', resume: 'Resume', remove: 'Remove', downloaded: 'Downloaded' },
   fa: { title: 'صف دانلود', done: 'تمام‌شده', downloading: 'در حال دانلود', waiting: 'در انتظار', paused: 'متوقف', failed: 'ناموفق', inQueue: 'در صف', queuePaused: 'صف متوقف شده', nothing: 'دانلودی در جریان نیست', pauseAll: 'توقف همه', resumeAll: 'ادامه همه', clear: 'پاک کردن صف', clearDone: 'پاک کردن تمام‌شده‌ها', empty: 'صف خالیه', emptyBody: 'دانلودهایی که از آهنگ، آلبوم یا پلی‌لیست شروع می‌کنی اینجا نشون داده می‌شن.', confirm: 'صف دانلود پاک بشه؟', confirmBody: 'دانلودهای منتظر و متوقف از صف حذف می‌شن. آهنگ‌های دانلودشده می‌مونن.', cancel: 'لغو', clearNow: 'پاک کن', pause: 'توقف', resume: 'ادامه', remove: 'حذف', downloaded: 'دانلود شد' },
@@ -64,14 +66,8 @@ export default function DownloadsPage() {
       </div>
 
       <div style={{ display: 'flex', gap: 10, marginTop: 14 }}>
-        <button type="button" disabled={active + paused + failed === 0} onClick={() => void (isPaused ? resumeDownloads() : pauseDownloads())}
-          style={{ flex: 1, padding: '11px 0', borderRadius: 999, background: '#fff', color: '#111', fontSize: 14, fontWeight: 700, opacity: active + paused + failed ? 1 : .4 }}>
-          {isPaused ? t.resumeAll : t.pauseAll}
-        </button>
-        <button type="button" disabled={!items.length} onClick={() => setConfirming(true)}
-          style={{ flex: 1, padding: '11px 0', borderRadius: 999, border: `1px solid ${DANGER}`, color: DANGER, fontSize: 14, fontWeight: 700, opacity: items.length ? 1 : .4 }}>
-          {t.clear}
-        </button>
+        <Button variant="inverted" className="flex-1" disabled={active + paused + failed === 0} onClick={() => void (isPaused ? resumeDownloads() : pauseDownloads())}>{isPaused ? t.resumeAll : t.pauseAll}</Button>
+        <Button variant="secondary" className="flex-1" disabled={!items.length} onClick={() => setConfirming(true)}>{t.clear}</Button>
       </div>
       {done + failed > 0 && (
         <button type="button" onClick={() => void removeDownloads(items.filter(i => i.status === 'failed').map(i => i.id))}
@@ -107,16 +103,16 @@ export default function DownloadsPage() {
       )}
 
       {confirming && (
-        <div role="dialog" aria-modal="true" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)', display: 'grid', placeItems: 'center', zIndex: 50 }}>
-          <div style={{ background: '#1c1c1c', borderRadius: 16, padding: 20, width: 320, display: 'grid', gap: 12 }}>
-            <strong>{t.confirm}</strong>
-            <p style={{ fontSize: 14, color: '#8a8a8a' }}>{t.confirmBody}</p>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 12 }}>
-              <button type="button" onClick={() => setConfirming(false)}>{t.cancel}</button>
-              <button type="button" style={{ color: DANGER }} onClick={() => { void removeDownloads(); setConfirming(false); }}>{t.clearNow}</button>
+        <Sheet variant="confirmation" open onClose={() => setConfirming(false)} ariaLabel={t.confirm}>
+          <div className="p-5">
+            <p className="font-bold text-font">{t.confirm}</p>
+            <p className="mt-2 text-sm text-font-secondary">{t.confirmBody}</p>
+            <div className="mt-5 flex justify-end gap-3">
+              <Button variant="secondary" onClick={() => setConfirming(false)}>{t.cancel}</Button>
+              <Button variant="danger" onClick={() => { void removeDownloads(); setConfirming(false); }}>{t.clearNow}</Button>
             </div>
           </div>
-        </div>
+        </Sheet>
       )}
     </section>
   );

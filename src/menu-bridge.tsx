@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { useEffect, useRef } from 'react';
 import { useAuth } from '@/lib/context/authContext';
 import { setLocalePreference, useLocale } from '@/lib/i18n';
+import { useOpenDjStudio } from '@/components/sections/DjStudioHeaderCta';
 import usePlayback from '@/lib/playback/hooks/usePlayback';
 import { addFolder, pickFolder } from './dj/library';
 import { go } from './next/router';
@@ -19,6 +20,18 @@ const typing = (target: EventTarget | null) =>
 
 export default function MenuBridge() {
   const playback = usePlayback();
+  const openDj = useOpenDjStudio();
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || typing(event.target)) return;
+      if (event.code !== 'KeyD' && event.key.toLowerCase() !== 'd') return;
+      if (event.defaultPrevented || ['/auth', '/dj'].includes(location.pathname)) return;
+      event.preventDefault();
+      if (!event.repeat) openDj();
+    };
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, [openDj]);
   const { logout } = useAuth();
   const locale = useLocale();
   // The listener is set once; it reads the player as it is now.
@@ -39,7 +52,6 @@ export default function MenuBridge() {
         case 'log-out': signOut(); break;
         case 'search': go('/search'); break;
         case 'downloads': go('/downloads'); break;
-        case 'dj': go('/dj'); break;
         case 'add-folder':
           void pickFolder().then(path => path && addFolder(path)).then(id => { if (id != null) go('/dj'); });
           break;
@@ -72,7 +84,6 @@ export default function MenuBridge() {
         ctrl && shift && key === 'w' ? 'log-out' :
         ctrl && !shift && key === 'l' ? 'search' :
         ctrl && shift && key === 'd' ? 'downloads' :
-        ctrl && !shift && key === 'd' ? 'dj' :
         ctrl && !shift && key === 'o' ? 'add-folder' :
         ctrl && !shift && key === '0' ? 'zoom-reset' :
         ctrl && !shift && (key === '=' || key === '+') ? 'zoom-in' :

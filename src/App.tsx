@@ -15,11 +15,18 @@ const modules = import.meta.glob<PageModule>([
   '!../../cassett-iran/app/\\(app\\)/test/**',
   '!../../cassett-iran/app/\\(app\\)/~offline/**',
   '!../../cassett-iran/app/\\(app\\)/apps/**',
+  '!../../cassett-iran/app/\\(app\\)/playlists/**',
+  '!../../cassett-iran/app/\\(app\\)/affiliate/**',
+  '!../../cassett-iran/app/\\(app\\)/section/**',
+  '!../../cassett-iran/app/\\(app\\)/latest-dj-mixes/**',
+  '!../../cassett-iran/app/\\(app\\)/new-albums/**',
+  '!../../cassett-iran/app/\\(app\\)/what-people-are-listening-to/**',
 ]);
 
 const profileLayout = () => import('@/app/(app)/profile/layout');
 
 const desktopPages: Record<string, () => Promise<PageModule>> = {
+  '/playlists/[tag]': () => import('./server/tags') as unknown as Promise<PageModule>,
   '/profile/storage': () => import('./settings/StoragePage') as unknown as Promise<PageModule>,
 };
 

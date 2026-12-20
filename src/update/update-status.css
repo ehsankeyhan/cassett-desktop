@@ -1,0 +1,33 @@
+/* The brand dot on the Profile avatar while an update is available (update-status.ts). It sits
+   on the avatar's top-end corner, ringed in the rail's colour so it reads over any photo. */
+html[data-update-available] .navigation-profile { position: relative; }
+html[data-update-available] .navigation-profile::after {
+  content: '';
+  position: absolute;
+  top: 7px;
+  inset-inline-start: 27px;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--color-brand);
+  box-shadow: 0 0 0 2px var(--color-background-primary);
+  pointer-events: none;
+  transition: transform .15s ease;
+}
+/* Hover lifts the row; the dot answers with it so it never looks stuck on. */
+html[data-update-available] .navigation-profile:hover::after { transform: scale(1.15); }
+
+/* The Settings row: the same dot before the chevron, and the version in brand green. */
+html[data-update-available] a[href="/profile/update"] { position: relative; }
+html[data-update-available] a[href="/profile/update"] .min-w-0 > :nth-child(2) { color: var(--color-font-brand); }
+html[data-update-available] a[href="/profile/update"] .min-w-0::after {
+  content: '';
+  position: absolute;
+  inset-inline-end: 40px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  margin-top: -4px;
+  border-radius: 999px;
+  background: var(--color-brand);
+}
