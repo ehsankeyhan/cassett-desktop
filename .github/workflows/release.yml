@@ -156,12 +156,20 @@ jobs:
           node -e 'const f="src-tauri/tauri.conf.json",fs=require("fs"),c=JSON.parse(fs.readFileSync(f));c.version=process.env.VERSION;fs.writeFileSync(f,JSON.stringify(c,null,2))'
           perl -0pi -e 's/^version = "[^"]*"/version = "$ENV{VERSION}"/m' src-tauri/Cargo.toml
 
-      # ASIO (Windows): cpal's build reads the ASIO SDK's headers with Clang, which the runner has,
-      # and fetches the SDK from Steinberg itself when CPAL_ASIO_DIR is not set.
-      - name: Point the ASIO build at Clang (Windows)
+      # asio-sys 0.4 downloads into temp_dir()/asio_sdk. Its include list omits
+      # the SDK root, required by asiodrivers.h for "host/pc/asiolist.h".
+      - name: Configure ASIO headers for MSVC and bindgen (Windows)
         if: runner.os == 'Windows'
         shell: bash
-        run: echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
+        run: |
+          sdk="${RUNNER_TEMP//\\//}/asio_sdk"
+          {
+            echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin'
+            echo "TMP=$RUNNER_TEMP"
+            echo "TEMP=$RUNNER_TEMP"
+            echo "CXXFLAGS_x86_64_pc_windows_msvc=-I$sdk"
+            echo "BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_msvc=-I$sdk"
+          } >> "$GITHUB_ENV"
 
       - name: Build
         working-directory: cassett-desktop
