@@ -158,6 +158,8 @@ jobs:
 
       # asio-sys 0.4 downloads into temp_dir()/asio_sdk. Its include list omits
       # the SDK root, required by asiodrivers.h for "host/pc/asiolist.h".
+      # The runner's MSVC headers can want a newer Clang than its LLVM (STL1000). bindgen only reads
+      # the headers, MSVC compiles the code, so that check is skipped for bindgen alone.
       - name: Configure ASIO headers for MSVC and bindgen (Windows)
         if: runner.os == 'Windows'
         shell: bash
@@ -168,7 +170,7 @@ jobs:
             echo "TMP=$RUNNER_TEMP"
             echo "TEMP=$RUNNER_TEMP"
             echo "CXXFLAGS_x86_64_pc_windows_msvc=-I$sdk"
-            echo "BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_msvc=-I$sdk"
+            echo "BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_msvc=-I$sdk -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
           } >> "$GITHUB_ENV"
 
       - name: Build
