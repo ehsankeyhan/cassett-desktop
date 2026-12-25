@@ -259,21 +259,28 @@ jobs:
           set -e
           if command -v apt-get >/dev/null; then
             apt-get update -qq
-            DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends xvfb xauth dbus procps libgtk-3-0 libasound2 libgl1 libegl1 libgles2 libgbm1 >/dev/null
+            DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends xvfb xauth dbus procps libgtk-3-0 libasound2 libgl1 libegl1 libgles2 libgbm1 libgpg-error0 >/dev/null
           else
-            dnf install -q -y xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon procps-ng gtk3 alsa-lib mesa-libGL mesa-libEGL libglvnd-gles mesa-libgbm >/dev/null
+            dnf install -q -y xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon procps-ng gtk3 alsa-lib mesa-libGL mesa-libEGL libglvnd-gles mesa-libgbm libgpg-error >/dev/null
           fi
           export APPIMAGE_EXTRACT_AND_RUN=1
           xvfb-run -a dbus-run-session -- /app/linux.AppImage > /tmp/log 2>&1 &
           for i in $(seq 60); do sleep 1; pgrep -f WebKitWebProcess >/dev/null && break; done
           sleep 15
-          if pgrep -f WebKitWebProcess >/dev/null && pgrep -f cassett-desktop >/dev/null; then echo "opens"; else cat /tmp/log; exit 1; fi
+          if pgrep -f WebKitWebProcess >/dev/null && pgrep -f cassett-desktop >/dev/null; then echo "opens"; exit; fi
+          cat /tmp/log
+          # What it wants of the system that is not there, all of it at once.
+          cd /tmp && /app/linux.AppImage --appimage-extract >/dev/null
+          find squashfs-root -type f \( -name '*.so*' -o -path '*/bin/*' \) -exec env LD_LIBRARY_PATH=/tmp/squashfs-root/usr/lib ldd {} + 2>/dev/null | grep 'not found' | sort | uniq -c
+          exit 1
           EOF
           chmod +x "$RUNNER_TEMP/linux.AppImage"
+          failed=
           for system in debian:12 debian:13 fedora:latest; do
             echo "== $system"
-            docker run --rm -v "$RUNNER_TEMP:/app:ro" "$system" bash /app/open.sh
+            docker run --rm -v "$RUNNER_TEMP:/app:ro" "$system" bash /app/open.sh || failed="$failed $system"
           done
+          if [ -n "$failed" ]; then echo "does not open on:$failed"; exit 1; fi
 
       - uses: actions/upload-artifact@v4
         with:
