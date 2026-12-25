@@ -78,7 +78,9 @@ fn main_window_script() -> Option<String> {
         // "shell": a pretend session, so the signed-in screens can be checked with no account.
         let session = if track == "shell" { SELFTEST_SESSION } else { "" };
         let folder = std::env::var("CASSETT_SELFTEST_FOLDER").unwrap_or_default();
-        format!("window.__CASSETT_SELFTEST__ = true; window.__CASSETT_SELFTEST_TRACK__ = {track:?}; window.__CASSETT_SELFTEST_FOLDER__ = {folder:?}; {session}")
+        // "script": a file with `async engine => …`, run on the DJ page; its answer is the report.
+        let session = if track == "script" { format!("window.__CASSETT_SELFTEST_SCRIPT__ = {}", std::fs::read_to_string(&folder).unwrap_or_default()) } else { session.to_string() };
+        format!("window.__CASSETT_SELFTEST__ = true; window.__CASSETT_SELFTEST_TRACK__ = {track:?}; window.__CASSETT_SELFTEST_FOLDER__ = {folder:?}; window.__CASSETT_SELFTEST_STEMS__ = {}; {session}", std::env::var_os("CASSETT_SELFTEST_STEMS").is_some())
     })
 }
 
@@ -135,19 +137,22 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::audio_send,
-            commands::audio_send_many,
-            commands::sampler_load,
-            commands::sampler_play,
-            commands::sampler_stop,
-            commands::sampler_gain,
-            commands::sampler_volume,
-            commands::audio_list_outputs,
+            commands::sound_decode,
+            commands::sound_make,
+            commands::sound_forget,
+            commands::song_fetch,
+            commands::song_cancel,
+            commands::song_decode,
+            commands::record_blocks,
+            commands::record_file,
+            commands::record_stop,
+            commands::microphone_open,
+            commands::microphone_close,
+            commands::audio_devices,
             commands::audio_set_devices,
             commands::audio_subscribe,
             commands::audio_release,
             midi::midi_route,
-            commands::deck_load,
-            commands::deck_cancel_load,
             commands::audio_status,
             midi::midi_ports,
             midi::midi_listen,

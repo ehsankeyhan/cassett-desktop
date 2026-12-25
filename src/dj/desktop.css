@@ -1,0 +1,108 @@
+/* What the desktop adds to the web's console (styles/components/dj.css), on its own colours and sizes. */
+
+/* The library: this computer's lists, and a mark at the end of each row. */
+.dj-browser__tree h3 { white-space: nowrap; }
+.dj .dj-browser__tree .dj-tree-add { width: 24px; margin-inline-end: -8px; height: 24px; padding: 0; border-radius: 6px; justify-content: center; color: var(--dj-muted); font-size: 16px; font-weight: 400; }
+.dj .dj-browser__tree .dj-tree-add:hover { background: var(--dj-raised); color: var(--dj-text); }
+.dj .dj-browser__tree button[data-missing] { opacity: .5; }
+.dj-source-art .dj-line, .dj-row-local .dj-line { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.dj-row-local { display: flex; align-items: center; justify-content: flex-end; gap: 5px; color: var(--dj-muted); }
+.dj-row-local b { font-size: 10px; font-weight: 700; color: #45adff; }
+.dj-row-local svg { width: 14px; height: 14px; }
+.dj-row-local svg:not(.dj-line) { fill: currentColor; }
+
+/* The stems: djay's Neural Mix bar, between the FX and the sampler. */
+.dj .dj__stage:not(.dj-four) > .dj-sampler { grid-row: 8; }
+.dj .dj-stembar { grid-row: 7; grid-column: 1/-1; display: grid; grid-template-columns: 43.2% 13.6% 43.2%; height: 50px; border-top: 1px solid var(--dj-bg); --stem: #f2bf09; }
+.dj [data-waves-at=center] .dj__stage:not(.dj-four) > .dj-stembar { grid-row: 8; }
+.dj [data-waves-at=center] .dj__stage:not(.dj-four) > :is(.dj-smp, .dj-sampler) { grid-row: 9; }
+.dj .dj-four > .dj-stembar { grid-column: 1/-1; grid-row: auto; }
+.dj-stembar .dj-line { fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+.dj-stemside { position: relative; min-width: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 1px; background: var(--dj-bg); }
+.dj-stem { min-width: 0; display: grid; grid-template: 25px 23px / minmax(0, 1fr) 34px; row-gap: 1px; background: linear-gradient(var(--dj-bg), var(--dj-bg)) 0 25px / 100% 1px no-repeat var(--dj-panel); }
+.dj .dj-stem button { min-width: 0; min-height: 0; border-radius: 0; background: none; color: #7f7f84; }
+.dj .dj-stem button:focus-visible { outline-offset: -2px; }
+.dj .dj-stem__name { display: flex; align-items: center; gap: 6px; padding: 0 0 0 11px; font-size: 10px; font-weight: 700; letter-spacing: .3px; text-transform: uppercase; text-align: start; }
+.dj-stem__name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dj-stem__name svg { flex: none; width: 14px; height: 12px; }
+.dj .dj-stem[data-on=true] .dj-stem__name { color: var(--stem); }
+.dj .dj-stem__name:hover:not(:disabled) { filter: brightness(1.25); }
+.dj .dj-stem .dj-stem__solo { align-self: center; justify-self: end; width: 26px; height: 19px; margin-inline-end: 6px; display: grid; place-items: center; border: 1px solid #0b0b0c; border-radius: 4px; color: #a1a1a6; }
+.dj .dj-stem .dj-stem__solo:hover:not(:disabled) { background: #2a2b2e; color: #fff; }
+.dj .dj-stem[data-solo] .dj-stem__solo { border-color: var(--stem); color: var(--stem); }
+.dj-stem__solo svg { width: 17px; height: 14px; }
+.dj .dj-stem > input { grid-column: 1/-1; align-self: center; -webkit-appearance: none; appearance: none; width: auto; min-width: 0; height: 16px; margin: 0 10px; background: linear-gradient(#4d4d4e, #4d4d4e) center / 100% 3px no-repeat; cursor: pointer; }
+.dj .dj-stem > input::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; border-radius: 50%; background: #6c7279; box-shadow: 0 1px 2px #0008; }
+.dj .dj-stem > input:hover:not(:disabled)::-webkit-slider-thumb { background: #8b929a; }
+.dj-stem__arm { grid-column: 1/-1; display: grid; grid-template-columns: minmax(0, 1fr) 34px; background: linear-gradient(var(--dj-bg), var(--dj-bg)) calc(100% - 34px) center / 1px 11px no-repeat; }
+.dj .dj-stem__arm button { display: flex; align-items: center; justify-content: center; gap: 5px; font-size: 10px; text-transform: lowercase; }
+.dj .dj-stem__arm button:first-child { justify-content: flex-start; padding: 0 0 0 11px; }
+.dj .dj-stem__arm button:hover:not(:disabled) { color: #fff; }
+.dj .dj-stem__arm button[aria-pressed=true] { color: var(--stem); animation: dj-stem-armed .5s infinite alternate ease-in-out; }
+.dj-stem__arm svg { width: 11px; height: 9px; }
+@keyframes dj-stem-armed { to { opacity: .35; } }
+/* Without a song, and while its parts are on their way: a press counts already, and is heard once they are there. */
+.dj-stemside:is([data-state=none], [data-state=failed]) .dj-stem > *, .dj-stemside[data-original] .dj-stem > * { opacity: .45; }
+.dj-stemside:is([data-state=downloading], [data-state=preparing], [data-state=working], [data-state=paused]) .dj-stem > * { opacity: .6; }
+.dj-stemside__work { position: absolute; inset: auto 0 0; height: 23px; display: flex; align-items: center; gap: 10px; padding: 0 6px 0 11px; background: var(--dj-panel); color: #98989d; font-size: 11px; }
+.dj-stemside__work > span { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dj-stemside__work b { display: inline-block; min-width: 30px; color: #e6e6e8; font-weight: 600; font-variant-numeric: tabular-nums; }
+.dj-stemside__work > i { flex: 1; height: 3px; border-radius: 2px; background: #0b0b0c; overflow: hidden; }
+.dj-stemside__work > i > i { display: block; height: 100%; border-radius: inherit; background: var(--stem); transition: width .3s; }
+.dj-stemside__work > i[data-waiting] > i { width: 30%; animation: dj-stem-waiting 1.4s infinite ease-in-out; }
+@keyframes dj-stem-waiting { from { translate: -100%; } to { translate: 333%; } }
+/* The rest of the song, while what is there plays. */
+.dj-stemside__rest { position: absolute; inset: auto 0 0; height: 2px; pointer-events: none; }
+.dj-stemside__rest i { display: block; height: 100%; background: var(--stem); transition: width .3s; }
+.dj .dj-stemside__work button { flex: none; min-height: 0; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 4px; color: #a1a1a6; }
+.dj .dj-stemside__work button:hover { background: #2f3135; color: #fff; }
+.dj-stemside__work button svg { width: 9px; height: 9px; }
+.dj .dj-stemside__work .dj-stemside__go { width: auto; margin-inline-start: auto; padding: 0 8px; color: var(--stem); font-size: 11px; font-weight: 600; }
+.dj .dj-stemside__work .dj-stemside__go:hover { color: var(--stem); }
+
+.dj-stembar__center { position: relative; min-width: 0; margin-inline: 1px; display: grid; place-items: center; background: var(--dj-panel); }
+.dj .dj-stembar__center button { min-width: 0; min-height: 0; color: #a1a1a6; }
+.dj .dj-stembar__center > .dj-stembar__key { position: absolute; top: 4px; width: 18px; height: 16px; display: grid; place-items: center; border-radius: 4px; background: #333436; color: #d1d1d6; }
+.dj .dj-stembar__center > .dj-stembar__next { inset-inline-start: 6px; }
+.dj .dj-stembar__center > .dj-stembar__apart { inset-inline-end: 6px; }
+.dj .dj-stembar__center > .dj-stembar__key:hover { background: #45464a; }
+.dj .dj-stembar__center > .dj-stembar__key[aria-pressed=true] { color: var(--stem); }
+.dj-stembar__key svg { width: 11px; height: 9px; stroke-width: 1.8 !important; }
+.dj .dj-stembar__choose { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 4px; }
+.dj-stembar__choose b { color: #fff; font-size: 13px; font-weight: 600; letter-spacing: .6px; }
+.dj-stembar__choose > svg[viewBox="0 0 24 16"] { width: 23px; height: 16px; color: var(--stem); }
+.dj-stembar__center button > svg[viewBox="0 0 10 6"] { width: 8px; height: 5px; }
+.dj .dj-stembar__echo { position: absolute; inset-inline-start: 6px; bottom: 2px; height: 17px; display: flex; align-items: center; gap: 4px; padding: 0 3px; }
+.dj-stembar__echo svg:first-child { width: 9px; height: 11px; }
+.dj-stembar__echo svg[data-on] { color: var(--stem); }
+.dj-stembar__center > .dj-four__bank { position: absolute; inset-inline-end: 4px; bottom: 1px; }
+.dj .dj-stembar__center[data-apart] { padding: 3px 32px 3px 8px; }
+.dj .dj-stembar__center[data-apart] > .dj-stembar__choose { position: absolute; inset-inline-end: 3px; bottom: 2px; height: 17px; gap: 3px; padding: 0 2px; }
+.dj-stembar__choose > svg[viewBox="0 0 16 12"] { width: 13px; height: 10px; }
+.dj-stembar__faders { width: 100%; height: 100%; display: grid; grid-auto-rows: minmax(0, 1fr); }
+.dj-stembar__faders label { display: grid; grid-template-columns: 15px minmax(0, 1fr); align-items: center; gap: 5px; color: #98989d; }
+.dj-stembar__faders svg { width: 15px; height: 10px; }
+.dj .dj-stembar__faders input { -webkit-appearance: none; appearance: none; min-width: 0; width: 100%; height: 100%; min-height: 0; margin: 0; cursor: pointer;
+  background: linear-gradient(#0b0b0c, #0b0b0c) center / 100% 3px no-repeat, repeating-linear-gradient(#4d4d4e 0 2px, #0000 2px 4px) center / 1px 100% no-repeat; }
+.dj .dj-stembar__faders input::-webkit-slider-thumb { -webkit-appearance: none; width: 9px; height: 9px; border-radius: 50%; background: #6c7279; }
+.dj .dj-stembar__faders input:hover::-webkit-slider-thumb { background: #8b929a; }
+.dj-pop:has(> div > .dj-stembar__menu) { width: 250px; }
+.dj-pop > div:has(> .dj-stembar__menu) { padding: 8px; }
+.dj-stembar__menu { display: grid; gap: 4px; }
+.dj .dj-stembar__menu .dj-pop__choice button { display: grid; place-items: center; }
+.dj-stembar__menu .dj-pop__choice svg { width: 16px; height: 12px; }
+.dj .dj-stembar__menu > button[role=menuitemradio] { height: 32px; padding: 0 12px; border-radius: 7px; color: #fff; font-size: 13px; font-weight: 500; text-align: start; }
+.dj .dj-stembar__menu > button[role=menuitemradio]:hover { background: #3a3b3f; }
+.dj .dj-stembar__menu > button[role=menuitemradio][aria-checked=true] { background: #0a84ff; }
+
+/* Processor, memory and disk use, in the top bar. */
+.dj-sysstats { order: -1; flex: none; display: flex; gap: 10px; font: 500 10px/1 ui-monospace, monospace; color: var(--dj-muted); font-variant-numeric: tabular-nums; }
+.dj-sysstats span { display: inline-flex; align-items: baseline; gap: 4px; }
+.dj-sysstats i { font-style: normal; font-size: 8.5px; letter-spacing: .06em; opacity: .7; }
+.dj-sysstats small { font-size: 9px; opacity: .6; }
+.dj-sysstats [data-high] { color: #ff6b6b; }
+
+/* A song under the pointer (drag.ts). */
+.dj-drag-ghost { position: fixed; left: 0; top: 0; z-index: 3000; pointer-events: none; max-width: 280px; padding: 5px 10px; border-radius: 6px;
+  background: #24262a; color: #fff; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 6px 20px rgba(0, 0, 0, .45); }
+body[data-dragging], body[data-dragging] * { cursor: grabbing !important; user-select: none; }

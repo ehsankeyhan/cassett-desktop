@@ -4,7 +4,7 @@
 //! Cassett's own storage and is checked against its hash before it is trusted.
 
 use crate::audio::separate::{self, FRAMES, SEGMENT};
-use crate::audio::{decode, mixer::Command};
+use crate::audio::{decode, graph::{DeckOp, DECKS}};
 use crate::commands::AudioState;
 use ort::session::Session;
 use ort::value::Tensor;
@@ -33,6 +33,8 @@ pub struct Event {
     seconds: Option<f32>,
     song_seconds: Option<f32>,
     message: Option<String>,
+    /// Some of it plays already: the rest arrives while the song does.
+    live: bool,
     /// graphics and Neural Engine, graphics, or processor
     device: Option<&'static str>,
 }
@@ -46,12 +48,12 @@ fn confirm_device(app: &AppHandle) {
 }
 
 /// The newest request per deck; an older one still working gives up.
-static RUNS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+static RUNS: [AtomicU64; DECKS] = [const { AtomicU64::new(0) }; DECKS];
 /// The listener paused this deck's separation: it waits between chunks.
-static PAUSED: [std::sync::atomic::AtomicBool; 2] = [std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(false)];
+static PAUSED: [std::sync::atomic::AtomicBool; DECKS] = [const { std::sync::atomic::AtomicBool::new(false) }; DECKS];
 
 /// A deck's stems as the engine takes them: their sum, and the four parts.
-pub type StemSet = (Arc<decode::Pcm>, [Arc<decode::Pcm>; 4]);
+pub type StemSet = (Arc<decode::Pcm>, Arc<decode::Stems>);
 
 /// Pauses or resumes the separation running on `deck`.
 #[tauri::command]
@@ -70,21 +72,21 @@ pub fn stems_cancel(deck: usize) {
 /// `forget`: the stems are gone for good (cleared), so the deck lets go of them too.
 #[tauri::command]
 pub fn stems_use(state: State<AudioState>, deck: usize, on: bool, forget: Option<bool>) -> Result<(), String> {
-    if deck > 1 { return Err("no such deck".into()); }
-    let mut sets = state.stem_sets.lock().map_err(|e| e.to_string())?;
-    let command = if on {
-        let (mix, stems) = sets[deck].clone().ok_or("this song has no stems loaded")?;
-        Command::Stems(deck, mix, Box::new(stems))
-    } else {
-        let had = sets[deck].is_some();
-        if forget.unwrap_or(false) { sets[deck] = None; }
-        // Nothing attached: the deck is playing the original already.
-        if !had { return Ok(()); }
-        let original = state.originals.lock().map_err(|e| e.to_string())?[deck].clone().ok_or("no song on this deck")?;
-        Command::Original(deck, original)
+    let op = {
+        let mut decks = state.decks.lock().map_err(|e| e.to_string())?;
+        let song = decks.get_mut(deck).ok_or("no such deck")?;
+        if on {
+            let (mix, stems) = song.stems.clone().ok_or("this song has no stems loaded")?;
+            DeckOp::Exchange((Some(mix), Some(stems)))
+        } else {
+            let had = song.stems.is_some();
+            if forget.unwrap_or(false) { song.stems = None; }
+            // Nothing attached: the deck is playing the original already.
+            if !had { return Ok(()); }
+            DeckOp::Exchange((Some(song.original.clone().ok_or("no song on this deck")?), None))
+        }
     };
-    drop(sets);
-    state.engine.lock().map_err(|e| e.to_string())?.send(command)
+    state.tell_deck(deck, op)
 }
 
 fn folder(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
@@ -97,7 +99,7 @@ fn folder(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
 /// cache folder, which macOS empties when the disk runs low, even while the app runs: the copy is a
 /// convenience, and `stems_separate` fetches the song again when it has gone. The stems themselves
 /// are kept with the app's data, where nothing but the listener removes them.
-pub fn keep_source(app: &AppHandle, _deck: usize, bytes: &[u8]) -> Option<PathBuf> {
+pub fn keep_source(app: &AppHandle, bytes: &[u8]) -> Option<PathBuf> {
     let mut hasher = DefaultHasher::new();
     bytes.len().hash(&mut hasher);
     bytes[..bytes.len().min(1 << 16)].hash(&mut hasher);
@@ -110,7 +112,7 @@ pub fn keep_source(app: &AppHandle, _deck: usize, bytes: &[u8]) -> Option<PathBu
 fn runtime(app: &AppHandle) -> Result<&'static ort::environment::Environment, String> {
     static ENVIRONMENT: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
     ENVIRONMENT.get_or_init(|| {
-        let name = if cfg!(target_os = "windows") { "onnxruntime.dll" } else { "libonnxruntime.dylib" };
+        let name = if cfg!(windows) { "onnxruntime.dll" } else if cfg!(target_os = "linux") { "libonnxruntime.so" } else { "libonnxruntime.dylib" };
         let library = app.path().resource_dir().map_err(|e| e.to_string())?.join(name);
         ort::init_from(&library).map_err(|e| e.to_string())?.with_name("cassett-stems").build().map_err(|e| e.to_string())
     }).as_ref().map_err(Clone::clone)
@@ -174,6 +176,9 @@ fn session(app: &AppHandle, model: &Path) -> Result<&'static Mutex<Session>, Str
             builder.with_execution_providers([coreml]).map_err(|e| e.to_string())?
         }
     };
+    // Linux: no graphics path that every card and driver has, so the processor does it.
+    #[cfg(target_os = "linux")]
+    DEVICE.set("processor").ok();
     #[cfg(target_os = "windows")]
     let builder = {
         // DirectML wants one stream of work at a time and no memory pattern.
@@ -240,7 +245,8 @@ fn to_model_rate(track: &decode::Track) -> [Vec<f32>; 2] {
 }
 
 /// The whole song through the network, chunk by chunk. `None` if a newer request took over.
-fn separate_song(app: &AppHandle, session: &Mutex<Session>, mix: &[Vec<f32>; 2], keep_going: &dyn Fn(f32) -> bool) -> Result<Option<[[Vec<f32>; 2]; 4]>, String> {
+/// `next` gives the chunk that is wanted most, of those not done; each is in `live` as soon as it is through.
+fn separate_song(app: &AppHandle, session: &Mutex<Session>, mix: &[Vec<f32>; 2], live: &decode::Stems, next: &dyn Fn(&[bool]) -> usize, keep_going: &dyn Fn(usize, f32) -> bool) -> Result<Option<[[Vec<f32>; 2]; 4]>, String> {
     let length = mix[0].len();
     // As the reference does: normalise by the mono mix, put back afterwards.
     let mono: Vec<f32> = (0..length).map(|i| (mix[0][i] + mix[1][i]) / 2.0).collect();
@@ -251,8 +257,11 @@ fn separate_song(app: &AppHandle, session: &Mutex<Session>, mix: &[Vec<f32>; 2],
     let (starts, weight) = separate::plan(length);
     let mut out = [0; 4].map(|_| [vec![0f32; length], vec![0f32; length]]);
     let mut total = vec![0f32; length];
-    for (n, &offset) in starts.iter().enumerate() {
-        if !keep_going(n as f32 / starts.len() as f32) { return Ok(None); }
+    let mut done = vec![false; starts.len()];
+    for n in 0..starts.len() {
+        if !keep_going(n, n as f32 / starts.len() as f32) { return Ok(None); }
+        let which = next(&done);
+        let offset = starts[which];
         let (left, inner) = separate::chunk(&song[0], offset);
         let (right, _) = separate::chunk(&song[1], offset);
         let spec = separate::spec([&left, &right]);
@@ -282,6 +291,13 @@ fn separate_song(app: &AppHandle, session: &Mutex<Session>, mix: &[Vec<f32>; 2],
             }
         }
         for i in 0..wanted { total[offset + i] += weight[i]; }
+        for (slot, &source) in DECK_ORDER.iter().enumerate() {
+            for (c, channel) in out[source].iter().enumerate() {
+                for i in offset..offset + wanted { live.put(slot, i * 2 + c, channel[i] / total[i].max(1e-8) * std + mean / 4.0); }
+            }
+        }
+        done[which] = true;
+        live.arrived(which);
     }
     for source in &mut out {
         for channel in source.iter_mut() {
@@ -344,31 +360,31 @@ pub fn stems_separate(app: AppHandle, state: State<AudioState>, deck: usize, mod
     let processor = processor.unwrap_or(false);
     let song_id = track;
     let _ = model;
-    if deck > 1 { return Err("no such deck".into()); }
-    let source = state.sources.lock().map_err(|e| e.to_string())?.get(deck).cloned().flatten().ok_or("no song on this deck")?;
-    let origin = state.origins.lock().map_err(|e| e.to_string())?.get(deck).cloned().flatten();
+    // Which load of this deck the stems are for: if another song is loaded meanwhile, the work
+    // still finishes and is kept for that song, but it is not put on the deck.
+    let (source, origin, load) = {
+        let decks = state.decks.lock().map_err(|e| e.to_string())?;
+        let song = decks.get(deck).ok_or("no such deck")?;
+        (song.source.clone().ok_or("no song on this deck")?, song.origin.clone(), song.load)
+    };
     // A song separated before, wherever its file came from this time. New stems go with the app's
     // data, under the name of the song's content.
     let fresh = folder(&app, "stems")?.join(source.file_name().unwrap_or_default()).with_extension("htdemucs");
     let out = song_id.as_deref().and_then(|id| crate::library::stems_dir(&app, id)).unwrap_or(fresh);
-    let engine = state.engine.clone();
     let run = RUNS[deck].fetch_add(1, SeqCst) + 1;
     PAUSED[deck].store(false, SeqCst);
-    // Which load of this deck the stems are for: if another song is loaded meanwhile, the work
-    // still finishes and is kept for that song, but it is not put on the deck.
-    let load = state.loads[deck].load(SeqCst);
-    let still_here = { let app = app.clone(); move || app.state::<AudioState>().loads[deck].load(SeqCst) == load };
+    let still_here = { let app = app.clone(); move || app.state::<AudioState>().decks.lock().is_ok_and(|decks| decks[deck].load == load) };
     std::thread::spawn(move || {
         step_aside();
         let began = std::time::Instant::now();
-        let tell = |status: &'static str, progress: f32, message: Option<String>| {
-            let _ = app.emit("stems", Event { deck, track: song_id.clone(), model: "htdemucs", status, progress, seconds: Some(began.elapsed().as_secs_f32()), song_seconds: None, message, device: DEVICE.get().copied() });
+        let tell = |status: &'static str, progress: f32, live: bool, message: Option<String>| {
+            let _ = app.emit("stems", Event { deck, track: song_id.clone(), model: "htdemucs", status, progress, seconds: Some(began.elapsed().as_secs_f32()), song_seconds: None, message, live, device: DEVICE.get().copied() });
         };
         let result: Result<Option<f32>, String> = (|| {
             // Saved stems are reused, unless the listener asked to redo them on the processor.
             let saved = STEM_FILES.iter().all(|name| out.join(format!("{name}.wav")).exists());
             if !saved || processor {
-                let model = tauri::async_runtime::block_on(crate::models::ensure(&app, &crate::models::HTDEMUCS, &|share, mb| tell("downloading", share, Some(format!("{mb} MB")))))?;
+                let model = tauri::async_runtime::block_on(crate::models::ensure(&app, &crate::models::HTDEMUCS, &|share, mb| tell("downloading", share, false, Some(format!("{mb} MB")))))?;
                 // The panel counts the seconds, so a slow first preparation does not look stuck.
                 let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let ticking = ready.clone();
@@ -376,7 +392,7 @@ pub fn stems_separate(app: AppHandle, state: State<AudioState>, deck: usize, mod
                 let ticker_song = song_id.clone();
                 std::thread::spawn(move || {
                     while !ticking.load(SeqCst) {
-                        let _ = ticker_app.emit("stems", Event { deck, track: ticker_song.clone(), model: "htdemucs", status: "preparing", progress: 0.0, seconds: Some(began.elapsed().as_secs_f32()), song_seconds: None, message: None, device: DEVICE.get().copied() });
+                        let _ = ticker_app.emit("stems", Event { deck, track: ticker_song.clone(), model: "htdemucs", status: "preparing", progress: 0.0, seconds: Some(began.elapsed().as_secs_f32()), song_seconds: None, message: None, live: false, device: DEVICE.get().copied() });
                         std::thread::sleep(std::time::Duration::from_secs(1));
                     }
                 });
@@ -397,22 +413,37 @@ pub fn stems_separate(app: AppHandle, state: State<AudioState>, deck: usize, mod
                 let track = decode::decode(bytes)?;
                 let mix = to_model_rate(&track);
                 let song_seconds = mix[0].len() as f32 / RATE as f32;
-                let keep_going = |progress: f32| {
+                // The deck reads the parts as they arrive, over the song at their own rate.
+                let song = Arc::new(decode::Pcm::from_track(&decode::Track { samples: mix[0].iter().zip(&mix[1]).flat_map(|(l, r)| [*l, *r]).collect(), rate: RATE }));
+                let live = Arc::new(decode::Stems::empty(mix[0].len(), RATE, separate::STRIDE));
+                if !put_on_deck(&app, deck, load, (song, live.clone()))? { return Ok(None); }
+                // From where the needle is, and where it will be when a chunk is through; then on to the end, and round.
+                let place = || f64::from_bits(app.state::<AudioState>().positions[deck].load(SeqCst));
+                let before = std::cell::Cell::new((place(), std::time::Instant::now()));
+                let next = |done: &[bool]| {
+                    let (now, (then, since)) = (place(), before.get());
+                    let moved = now - then;
+                    before.set((now, std::time::Instant::now()));
+                    let ahead = if moved > 0.0 && moved < since.elapsed().as_secs_f64() * 2.0 { moved } else { 0.0 };
+                    let from = (((now + ahead).max(0.0) * RATE as f64) as usize / separate::STRIDE).min(done.len() - 1);
+                    (from..done.len()).chain(0..from).find(|n| !done[*n]).unwrap_or(0)
+                };
+                let keep_going = |done: usize, progress: f32| {
                     let mut told = false;
                     while PAUSED[deck].load(SeqCst) && RUNS[deck].load(SeqCst) == run {
-                        if !told { tell("paused", progress, None); told = true; }
+                        if !told { tell("paused", progress, done > 0, None); told = true; }
                         std::thread::sleep(std::time::Duration::from_millis(150));
                     }
                     if RUNS[deck].load(SeqCst) != run { return false; }
-                    tell("working", progress, None);
+                    tell("working", progress, done > 0, None);
                     true
                 };
                 // Some graphics drivers (Intel on Windows) load the model, then fail partway through
                 // a song. The processor then does it again: slower, but stems instead of an error.
-                let separated = match separate_song(&app, session, &mix, &keep_going) {
+                let separated = match separate_song(&app, session, &mix, &live, &next, &keep_going) {
                     Err(gpu) if !processor && cfg!(target_os = "windows") => {
                         let cpu = cpu_session(&app, &model).map_err(|e| format!("{gpu}; on the processor: {e}"))?;
-                        separate_song(&app, cpu, &mix, &keep_going).map_err(|e| format!("{gpu}; on the processor: {e}"))?
+                        separate_song(&app, cpu, &mix, &live, &next, &keep_going).map_err(|e| format!("{gpu}; on the processor: {e}"))?
                     }
                     other => other?,
                 };
@@ -422,17 +453,16 @@ pub fn stems_separate(app: AppHandle, state: State<AudioState>, deck: usize, mod
                     write_wav(&out.join(format!("{name}.wav")), &stems[DECK_ORDER[deck_slot]]).map_err(|e| e.to_string())?;
                 }
                 if let Some(id) = &song_id { crate::library::remember_stems(&app, id, &out); }
-                if !still_here() { return Ok(None); }
-                attach(&app, &engine, deck, &out)?;
-                return Ok(Some(song_seconds));
+                // All of it is on the deck already.
+                return Ok(still_here().then_some(song_seconds));
             }
             if let Some(id) = &song_id { crate::library::remember_stems(&app, id, &out); }
             if !still_here() { return Ok(None); }
-            attach(&app, &engine, deck, &out)?;
+            attach(&app, deck, load, &out)?;
             Ok(Some(0.0))
         })();
         let seconds = Some(began.elapsed().as_secs_f32());
-        let event = |status, progress, song_seconds, message| Event { deck, track: song_id.clone(), model: "htdemucs", status, progress, seconds, song_seconds, message, device: DEVICE.get().copied() };
+        let event = |status, progress, song_seconds, message| Event { deck, track: song_id.clone(), model: "htdemucs", status, progress, seconds, song_seconds, message, live: false, device: DEVICE.get().copied() };
         let _ = match result {
             Ok(None) => Ok(()),
             Ok(Some(song)) if song == 0.0 => app.emit("stems", event("ready", 1.0, None, Some("cached".into()))),
@@ -444,24 +474,32 @@ pub fn stems_separate(app: AppHandle, state: State<AudioState>, deck: usize, mod
 }
 
 /// Reads the four stems and hands them to the deck, with the song rebuilt at their rate.
-fn attach(app: &AppHandle, engine: &Arc<Mutex<crate::audio::Engine>>, deck: usize, dir: &Path) -> Result<(), String> {
-    let mut stems = Vec::new();
+fn attach(app: &AppHandle, deck: usize, load: u64, dir: &Path) -> Result<(), String> {
+    let mut tracks = Vec::new();
     for name in STEM_FILES {
-        let bytes = std::fs::read(dir.join(format!("{name}.wav"))).map_err(|e| e.to_string())?;
-        stems.push(Arc::new(decode::decode(bytes)?));
+        tracks.push(decode::decode(std::fs::read(dir.join(format!("{name}.wav"))).map_err(|e| e.to_string())?)?);
     }
-    let rate = stems[0].rate;
-    let length = stems.iter().map(|s| s.samples.len()).max().unwrap_or(0);
-    let mut sum = vec![0f32; length];
-    for stem in &stems {
-        for (total, value) in sum.iter_mut().zip(&stem.samples) { *total += value; }
+    let tracks: [decode::Track; 4] = tracks.try_into().map_err(|_| "four stems expected")?;
+    let mut sum = vec![0f32; tracks.iter().map(|t| t.samples.len()).max().unwrap_or(0)];
+    for track in &tracks {
+        for (total, value) in sum.iter_mut().zip(&track.samples) { *total += value; }
     }
-    let mix = Arc::new(decode::Pcm::from_track(&decode::Track { samples: sum, rate }));
-    let stems: Vec<Arc<decode::Pcm>> = stems.iter().map(|s| Arc::new(decode::Pcm::from_track(s))).collect();
-    let stems: [Arc<decode::Pcm>; 4] = stems.try_into().map_err(|_| "four stems expected")?;
-    // Kept for the panel's switch between the stems and the song as it was loaded.
-    if let Ok(mut sets) = app.state::<AudioState>().stem_sets.lock() { sets[deck] = Some((mix.clone(), stems.clone())); }
-    engine.lock().map_err(|e| e.to_string())?.send(Command::Stems(deck, mix, Box::new(stems)))
+    let mix = Arc::new(decode::Pcm::from_track(&decode::Track { samples: sum, rate: tracks[0].rate }));
+    // Another song came while these were read: they stay on disk for the next time.
+    put_on_deck(app, deck, load, (mix, Arc::new(decode::Stems::from_tracks(&tracks)))).map(|_| ())
+}
+
+/// The deck plays from these, unless it has another song by now.
+fn put_on_deck(app: &AppHandle, deck: usize, load: u64, (mix, stems): StemSet) -> Result<bool, String> {
+    let state = app.state::<AudioState>();
+    {
+        let mut decks = state.decks.lock().map_err(|e| e.to_string())?;
+        if decks[deck].load != load { return Ok(false); }
+        // Kept for the panel's switch between the stems and the song as it was loaded.
+        decks[deck].stems = Some((mix.clone(), stems.clone()));
+    }
+    state.tell_deck(deck, DeckOp::Exchange((Some(mix), Some(stems))))?;
+    Ok(true)
 }
 
 /// Copies the chosen parts of a separated song into `dest`, named after the song, as WAV.

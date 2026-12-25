@@ -11,6 +11,8 @@ pub const SEGMENT: usize = 343_980;
 pub const FRAMES: usize = SEGMENT.div_ceil(HOP);
 pub const SOURCES: [&str; 4] = ["drums", "bass", "other", "vocals"];
 const OVERLAP: f64 = 0.25;
+/// From one chunk to the next.
+pub const STRIDE: usize = ((1.0 - OVERLAP) * SEGMENT as f64) as usize;
 
 fn hann() -> Vec<f32> {
     (0..NFFT).map(|n| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * n as f32 / NFFT as f32).cos()).collect()
@@ -102,8 +104,7 @@ pub fn ispec(spectrum: &[f32], frames: usize, length: usize) -> [Vec<f32>; 2] {
 
 /// Where each chunk starts, and the triangle that blends neighbouring chunks.
 pub fn plan(length: usize) -> (Vec<usize>, Vec<f32>) {
-    let stride = ((1.0 - OVERLAP) * SEGMENT as f64) as usize;
-    let starts = (0..length.max(1)).step_by(stride).collect();
+    let starts = (0..length.max(1)).step_by(STRIDE).collect();
     let half = SEGMENT / 2;
     let weight: Vec<f32> = (1..=half).chain((1..=SEGMENT - half).rev()).map(|w| w as f32).collect();
     let top = weight.iter().cloned().fold(0f32, f32::max);

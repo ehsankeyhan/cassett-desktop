@@ -37,18 +37,27 @@ const REPLACED: Record<string, string> = {
   'components/media/header/HeaderActions.tsx': 'downloads/HeaderActions.tsx',
   'components/actions/offline/DownloadAll.tsx': 'next/no-download-all.tsx',
   'lib/context/notificationContext.tsx': 'downloads/notifications.tsx',
-  'components/dj/Deck.tsx': 'downloads/Deck.tsx',
-  'components/dj/Browser.tsx': 'dj/Browser.tsx',
+  // The console is the web's; what this computer adds to it (folders, downloads, stems) is here.
+  'components/dj/desktop.tsx': 'dj/desktop.tsx',
+  // What makes the sound is Rust's: its devices, and the console's Web Audio (see `RUST_AUDIO`).
+  'lib/dj/ios-audio.ts': 'audio/outputs.ts',
+  'lib/dj/outputs.ts': 'audio/outputs.ts',
   'components/navigation/Navigator.tsx': 'next/no-navigator.tsx',
   'components/sections/DownloadAppsHeaderCta.tsx': 'next/no-download-apps.tsx',
   'components/my-library/shell/LibraryShell.tsx': 'next/library-shell.tsx',
   'components/sections/DjStudioHeaderCta.tsx': 'next/no-dj-studio.tsx',
 };
+/** The web console's files that make or record sound: they get these in place of the browser's own. */
+const RUST_AUDIO: Record<string, string> = {
+  'lib/dj/engine.ts': 'AudioContext, AudioWorkletNode, Audio',
+  'lib/dj/samples.ts': 'MediaRecorder',
+  'lib/dj/recorder.ts': 'AudioWorkletNode, MediaRecorder',
+};
 const replacements = () => ({
   name: 'cassett-replacements',
   enforce: 'pre' as const,
   async resolveId(this: { resolve: (s: string, i?: string, o?: object) => Promise<{ id: string } | null> }, source: string, importer: string | undefined, options: object) {
-    if (source.endsWith('?original') || (importer && normalizePath(importer).includes('src/downloads/hooks'))) return null;
+    if (importer && normalizePath(importer).includes('src/downloads/hooks')) return null;
     const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
     if (!resolved) return null;
     for (const [file, target] of Object.entries(REPLACED)) {
@@ -58,6 +67,8 @@ const replacements = () => ({
   },
   /* The player's worker fetches on its own, outside the page's route to the API. */
   transform(code: string, id: string) {
+    const audio = Object.entries(RUST_AUDIO).find(([file]) => normalizePath(id) === webId(file));
+    if (audio) return `import { ${audio[1]} } from ${JSON.stringify(shim('audio/web-audio.ts'))};\n${code}`;
     // The downloaded tick beside the artist on every row.
     if (normalizePath(id) === webId('components/track/Title.tsx')) {
       return `import DownloadMark from ${JSON.stringify(shim('downloads/DownloadMark.tsx'))};\n${code.replace(
@@ -76,9 +87,9 @@ export default defineConfig({
     // One React: the shared code and this entry must resolve the same copy.
     alias: [
       { find: 'next/font/local', replacement: shim('next/font.ts') },
-      // The screens are shared; what makes the sound is not. Browsers would need the web engine,
-      // so `npm run dev` without the window no longer plays: use `npm run tauri dev`.
-      { find: '@/lib/dj/engine', replacement: resolve(__dirname, 'src/rust-engine.ts') },
+      // The web's engine with its songs loaded by Rust. The sound needs the app's own window:
+      // `npm run tauri dev`, not `npm run dev`.
+      { find: '@/lib/dj/engine', replacement: shim('audio/engine.ts') },
       { find: /^next\/link$/, replacement: shim('next/link.tsx') },
       { find: /^next\/image$/, replacement: shim('next/image.tsx') },
       { find: /^next\/navigation$/, replacement: shim('next/navigation.ts') },
@@ -98,7 +109,6 @@ export default defineConfig({
       { find: /^@\/app\/\(app\)\/(profile\/actions|profile\/gifts\/actions|premium\/actions)$/, replacement: shim('server/actions.ts') },
       { find: /^next\/server$/, replacement: shim('shell-stubs.ts') },
       { find: /^(@\/server\/db\/.*|@prisma\/client|crypto|node:crypto)$/, replacement: shim('next/no-database.ts') },
-      { find: '@/lib/dj/outputs', replacement: resolve(__dirname, 'src/rust-outputs.ts') },
       { find: /^@\//, replacement: `${web}/` },
       { find: /^react(\/.*)?$/, replacement: `${resolve(web, 'node_modules/react')}$1` },
       { find: /^react-dom(\/.*)?$/, replacement: `${resolve(web, 'node_modules/react-dom')}$1` },

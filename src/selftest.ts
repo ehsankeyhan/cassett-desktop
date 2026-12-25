@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { DjDeck, DjEngine, DjTrack } from '@/lib/dj/engine';
 
 /** Debug builds only, with CASSETT_SELFTEST set: drives the real console and prints what happened. */
 const wait = (ms: number) => new Promise(done => setTimeout(done, ms));
@@ -163,99 +164,178 @@ async function signedIn(r: Record<string, unknown>) {
   return r;
 }
 
-/** The DJ page itself: it opens, plays a downloaded song through Rust, and the sampler fires. */
+const level = (meter: AnalyserNode) => (meter as unknown as { peak: number }).peak;
+
+/** The DJ page: the console on Rust's audio, with two songs (`CASSETT_SELFTEST_FOLDER` holds a.wav and b.wav), almost silent. */
 async function djPage(r: Record<string, unknown>) {
   if (location.pathname !== '/dj') { location.replace('/dj'); return new Promise<never>(() => undefined); }
-  type Deck = { load(t: object): Promise<void>; play(): Promise<void>; pause(): void; position(): number; playSample(slot: number): void; state: { status: string }; preMeter: { peak: number } };
-  const engine = await until('engine', () => (window as unknown as { __CASSETT_ENGINE__?: { decks: Deck[]; masterMeter: { peak: number } } }).__CASSETT_ENGINE__, 20000);
-  r.consoleShown = !!document.querySelector('.dj-deck');
-  r.decks = document.querySelectorAll('.dj-deck').length;
-  const { invoke: call } = await import('@tauri-apps/api/core');
-  const done = (await call<{ id: string; status: string }[]>('downloads_list')).find(x => x.status === 'completed');
-  if (done) {
-    await engine.decks[0].load({ id: done.id, name: 'selftest', artist: 'selftest', link: `/api/mp3/${done.id}` });
-    await until('ready', () => engine.decks[0].state.status === 'ready', 60000);
-    await engine.decks[0].play();
-    await wait(2500);
-    r.position = engine.decks[0].position();
-    let pre = 0, master = 0;
-    for (let i = 0; i < 40; i++) { await wait(25); pre = Math.max(pre, engine.decks[0].preMeter.peak); master = Math.max(master, engine.masterMeter.peak); }
-    r.meters = { pre, master };
-    engine.decks[0].pause();
+  const engine = await until('engine', () => (window as unknown as { __CASSETT_ENGINE__?: DjEngine }).__CASSETT_ENGINE__, 30000);
+  const { MENU_FX, DECK_FX, TRANSITIONS } = await import('@/lib/dj/effects');
+  const { MixRecorder } = await import('@/lib/dj/recorder');
+  const folder = String((window as { __CASSETT_SELFTEST_FOLDER__?: string }).__CASSETT_SELFTEST_FOLDER__);
+  const [a, b] = engine.decks, round = (n: number) => Math.round(n * 1000) / 1000;
+  const { context } = engine;
+  const status = () => invoke<Record<string, number>>('audio_status');
+  const peak = async (of: () => number, ms = 500) => { let most = 0; for (const end = performance.now() + ms; performance.now() < end; await wait(20)) most = Math.max(most, of()); return round(most); };
+  const pre = (deck: DjDeck, ms?: number) => peak(() => level(deck.preMeter), ms);
+  engine.setVolume(.02);
+  await until('console', () => document.querySelector('.dj-deck, .dj-starter, .dj-desk'), 20000);
+  r.view = { width: innerWidth, height: innerHeight, decks: document.querySelectorAll('.dj-deck').length, gate: !!document.querySelector('.dj-gate'), demo: !!document.querySelector('.dj-demo-banner'), top: document.querySelector('.dj__top')?.textContent?.slice(0, 80) };
+  const load = async (deck: DjDeck, name: string) => {
+    const began = performance.now();
+    await deck.load({ id: `selftest-${name}`, name, artist: 'selftest', link: `file://${folder}/${name}.wav` } as DjTrack);
+    await until(`deck ${name}`, () => { if (deck.state.status === 'error') throw new Error(`deck ${name} failed`); return deck.state.status === 'ready'; }, 60000);
+    return { ms: Math.round(performance.now() - began), seconds: round(deck.state.duration), bpm: deck.state.bpm && round(deck.state.bpm), estimated: deck.state.estimated, beats: deck.state.beatsMs.length, sections: deck.state.sections.length };
+  };
+  [r.a, r.b] = await Promise.all([load(a, 'a'), load(b, 'b')]);
+  log(`loaded ${JSON.stringify([r.a, r.b])}`);
+  // The clock and the song's place, against real time.
+  const pressed = performance.now();
+  await a.play();
+  await until('a sounds', () => level(a.preMeter) > .01, 5000);
+  r.startMs = Math.round(performance.now() - pressed);
+  const from = { wall: performance.now(), clock: context.currentTime, at: a.position() };
+  let back = 0, last = 0;
+  for (let i = 0; i < 100; i++) { await wait(20); const now = a.position(); if (now < last - .001) back++; last = now; }
+  const seconds = (performance.now() - from.wall) / 1000;
+  r.clock = { drift: round(context.currentTime - from.clock - seconds), position: round(a.position() - from.at - seconds * a.rate()), backwards: back };
+  r.meters = { pre: await pre(a), master: await peak(() => level(engine.masterMeter)) };
+  // Sync, and how far apart the beats are.
+  engine.sync(b);
+  await b.play();
+  await wait(2500);
+  const phase = (deck: DjDeck) => { const at = deck.position() * 1000, beats = deck.state.beatsMs, i = beats.findIndex(ms => ms > at); return i > 0 ? (at - beats[i - 1]) / (beats[i] - beats[i - 1]) : 0; };
+  const apart = Math.abs(phase(a) - phase(b));
+  r.sync = { synced: b.state.synced, rates: [round(a.rate()), round(b.rate())], beatsApart: round(Math.min(apart, 1 - apart)) };
+  // Every effect, on the pad and as a filter effect.
+  const fx: Record<string, number> = {}, silent: string[] = [];
+  for (const name of [...new Set([...MENU_FX, ...DECK_FX])]) {
+    a.setEffect(name);
+    a.setEffectPad(.6, .7);
+    fx[name] = await pre(a, 220);
+    if (!Number.isFinite(fx[name]) || fx[name] > 4) silent.push(`${name}!`);
+    a.setEffect(null);
+    await wait(40);
   }
-  if (done && (window as { __CASSETT_SELFTEST_STEMS__?: boolean }).__CASSETT_SELFTEST_STEMS__ !== false) {
-    const { listen } = await import('@tauri-apps/api/event');
-    const seen: string[] = [];
-    const finished = new Promise<Record<string, unknown>>(resolve => {
-      void listen<{ status: string; progress: number; seconds: number; song_seconds: number | null; message: string | null }>('stems', event => {
-        const e = event.payload;
-        if (!seen.includes(e.status)) { seen.push(e.status); log(`stems ${e.status} at ${e.seconds?.toFixed(1)}s`); }
-        if (e.status === 'ready' || e.status === 'failed') resolve({ ...e, statuses: seen });
-      });
-    });
-    await call('stems_separate', { deck: 0, model: 'htdemucs' });
-    r.stems = await Promise.race([finished, wait(1_500_000).then(() => ({ status: 'timeout', statuses: seen }))]);
-    await engine.decks[0].play();
-    await call('audio_send', { message: { type: 'stemGains', deck: 0, gains: [0, 1, 1, 1] } });
-    await wait(1500);
-    let pre = 0;
-    for (let i = 0; i < 40; i++) { await wait(25); pre = Math.max(pre, engine.decks[0].preMeter.peak); }
-    r.withoutVocals = pre;
-    engine.decks[0].pause();
-  }
-  engine.decks[0].playSample(0);
-  await wait(400);
-  r.stemsPanel = !!document.querySelector('[aria-label="Vocal level"]');
-  document.cookie = 'cassett-locale=en; path=/; max-age=31536000';
-  r.cookieJar = document.cookie.includes('cassett-locale=en');
-  document.cookie = 'cassett-locale=fa; path=/; max-age=31536000';
+  r.fx = fx; r.fxLoud = silent;
+  r.afterFx = { pre: await pre(a), status: await status() };
+  log('effects');
+  for (const name of TRANSITIONS) { engine.setTransition(name); for (let x = -1; x <= 1; x += .1) { engine.setCrossfader(x); await wait(12); } }
+  r.transition = { master: await peak(() => level(engine.masterMeter)), playing: [a.state.playing, b.state.playing] };
+  engine.setTransition(null); engine.setCrossfader(0);
+  // Loops, jumps, scratching, key, cues.
+  a.autoLoop(1);
+  await wait(1300);
+  const loop = a.state.loop!, inside = a.position();
+  r.loop = { on: !!loop, inside: !!loop && inside >= loop.start - .02 && inside <= loop.end + .02 };
+  a.toggleLoop();
+  const before = a.position(); a.jump(4); await wait(120);
+  r.jump = round(a.position() - before);
+  a.scrubStart(10); for (let i = 0; i < 10; i++) { a.scrubMove(10 + i * .02); await wait(16); } a.scrubEnd();
+  await wait(200);
+  r.scrub = round(a.position());
+  a.setKeyShift(3); r.keyShift = await pre(a); a.setKeyShift(0);
+  a.setTempo(5); await wait(100); r.tempo = round(a.rate()); a.setTempo(0);
+  a.hotCue(0); await wait(400); a.hotCue(0); await wait(60); r.cue = round(a.position() - (a.state.hotCues[0] ?? 0));
+  // The sampler and the looper, through their own buttons.
+  a.pause(); b.pause();
+  await wait(700);
+  r.quiet = await peak(() => level(engine.masterMeter), 300);
+  const loud = () => peak(() => level(engine.masterMeter), 900);
+  engine.setVolume(.05);
+  engine.samples.prepare();
+  await wait(1500);
+  engine.samples.press(0);
+  r.sampler = await loud();
+  await wait(1200);
+  engine.looper.prepare();
+  await wait(1500);
+  engine.looper.press(0, 0);
+  r.looper = await peak(() => level(engine.masterMeter), 2500);
+  if (engine.looper.state.playing) engine.looper.toggle();
+  // A recording of the mix.
+  await a.play();
+  const recorder = new MixRecorder(engine);
+  recorder.start();
+  await wait(2500);
+  recorder.stop();
+  await until('recording', () => recorder.state.since == null && (recorder.state.list.length || recorder.state.failed), 20000);
+  const take = recorder.state.list[0];
+  r.recording = take && { seconds: round(take.seconds), bytes: take.bytes, kind: take.file, header: [...new Uint8Array(await (await fetch(take.url)).arrayBuffer()).slice(0, 12)].map(x => String.fromCharCode(x)).join('').replace(/[^ -~]/g, '.') };
+  if (take) recorder.remove(take.id);
+  // Outputs, and the headset on one of them.
+  r.devices = await invoke<{ name: string }[]>('audio_devices', { inputs: false }).then(list => list.length);
+  engine.toggleCue(a);
+  await wait(600);
+  r.headset = { status: await status() };
+  engine.toggleCue(a);
+  r.nodes = (context as unknown as { nodes: Set<number> }).nodes.size;
+  r.stemsButton = !!document.querySelector('[aria-label="Stems"]');
+  a.pause();
+  r.end = await status();
   return r;
 }
 
-/** The DJ library: a folder read, its songs listed and analysed, and a local song on a deck. */
+/** A script of the moment, in the same words as one for the web's console in a browser, to compare the two. */
+async function script() {
+  if (location.pathname !== '/dj') { location.replace('/dj'); return new Promise<never>(() => undefined); }
+  const engine = await until('engine', () => (window as unknown as { __CASSETT_ENGINE__?: DjEngine }).__CASSETT_ENGINE__, 30000);
+  await until('console', () => document.querySelector('.dj__top, .dj-starter'), 20000);
+  return (window as unknown as { __CASSETT_SELFTEST_SCRIPT__: (engine: DjEngine, call: typeof invoke, log: (line: string) => void) => Promise<Record<string, unknown>> }).__CASSETT_SELFTEST_SCRIPT__(engine, invoke, log);
+}
+
+/** The library: a folder read, its songs listed and analysed, and one of them on a deck. */
 async function libraryTest(r: Record<string, unknown>) {
   if (location.pathname !== '/dj') { location.replace('/dj'); return new Promise<never>(() => undefined); }
-  const { invoke: call } = await import('@tauri-apps/api/core');
+  const engine = await until('engine', () => (window as unknown as { __CASSETT_ENGINE__?: DjEngine }).__CASSETT_ENGINE__, 30000);
   const { listen } = await import('@tauri-apps/api/event');
-  type Deck = { load(t: object): Promise<void>; state: { status: string; bpm: number | null; vocals: unknown[] | null; duration: number } };
-  const engine = await until('engine', () => (window as unknown as { __CASSETT_ENGINE__?: { decks: Deck[] } }).__CASSETT_ENGINE__, 20000);
-  const folder = String((window as { __CASSETT_SELFTEST_FOLDER__?: string }).__CASSETT_SELFTEST_FOLDER__);
+  const { openFolder } = await import('./dj/desktop');
+  const folder = String((window as { __CASSETT_SELFTEST_FOLDER__?: string }).__CASSETT_SELFTEST_FOLDER__), name = folder.split('/').pop()!;
+  engine.setVolume(.02);
   const scanned = new Promise<void>(done => { void listen<{ finished: boolean }>('library-scan', e => { if (e.payload.finished) done(); }); });
-  const id = await call<number>('library_add_folder', { path: folder });
+  await until('library', () => document.querySelector('.dj-browser__tree'), 20000);
+  await openFolder(folder);
   await Promise.race([scanned, wait(30000)]);
-  const tracks = await call<{ id: string; title: string; artist: string; duration_ms: number }[]>('library_tracks', { folderId: id });
-  r.folderTracks = tracks.map(t => `${t.title} | ${t.artist} | ${Math.round((t.duration_ms ?? 0) / 1000)}s`);
+  const made = await until('folder in the tree', () => [...document.querySelectorAll<HTMLButtonElement>('.dj-browser__tree button')].find(x => x.textContent?.includes(name)), 5000);
+  made.click();
+  await until('songs', () => document.querySelector('.dj-browser .dj-table__row'), 8000);
+  r.sources = [...document.querySelectorAll('.dj-browser__tree h3, .dj-browser__tree > span:nth-child(-n+8) > button')].map(x => x.textContent?.trim());
+  const rows = () => [...document.querySelectorAll<HTMLElement>('.dj-browser .dj-table__row')];
+  r.rows = rows().map(x => x.textContent);
+  // Dragged onto deck B with the pointer.
+  const box = rows()[0].querySelector('.dj-table__name')!.getBoundingClientRect(), to = document.querySelectorAll('.dj-deck__head')[1]?.getBoundingClientRect();
+  if (to) {
+    const at = (type: string, x: number, y: number, target: EventTarget = window) => target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, pointerType: 'mouse' }));
+    at('pointerdown', box.x + 20, box.y + 8, rows()[0].querySelector('.dj-table__name')!);
+    for (let i = 1; i <= 6; i++) { at('pointermove', box.x + 20 + (to.x + 60 - box.x - 20) * i / 6, box.y + 8 + (to.y + 20 - box.y - 8) * i / 6); await wait(16); }
+    at('pointerup', to.x + 60, to.y + 20);
+    const name = rows()[0].querySelector('.dj-table__name b, .dj-table__name')!.textContent!, { state } = engine.decks[1];
+    r.dragged = await until('dragged song', () => engine.decks[1].state !== state && engine.decks[1].state.status === 'ready' && name.includes(engine.decks[1].state.track!.name!), 30000).then(() => engine.decks[1].state.track!.name, () => 'no');
+  }
+  const { analyse } = await import('./dj/analysis');
+  const { folderTracks, folders, removeFolder } = await import('./dj/library');
+  const id = (await folders()).find(x => x.path === folder)!.id, songs = await folderTracks(id);
+  const finished = new Promise<string>(done => { void listen<{ id: string; status: string; message: string | null }>('analysis', e => { if (e.payload.id === songs[0].id && /done|failed/.test(e.payload.status)) done(`${e.payload.status} ${e.payload.message ?? ''}`); }); });
+  await analyse([songs[0]]);
+  log("analysing"); r.analysis = await Promise.race([finished, wait(240000).then(() => 'timeout')]);
   await wait(1500);
-  const tree = [...document.querySelectorAll('.dj-browser__tree button, .dj-browser__tree h3')].map(e => e.textContent?.trim()).filter(Boolean);
-  r.sources = tree;
-  const folderButton = [...document.querySelectorAll<HTMLButtonElement>('.dj-browser__tree button')].find(b => b.textContent?.includes('music-test'));
-  folderButton?.click();
-  await wait(1500);
-  r.rowsShown = document.querySelectorAll('.dj-table--desktop .dj-table__row').length;
-  r.rowButtons = { analyse: document.querySelectorAll('.dj-row-analyse').length, star: document.querySelectorAll('.dj-row-star').length };
-  const finished = new Promise<Record<string, string>>(done => {
-    const seen: Record<string, string> = {};
-    void listen<{ id: string; status: string; message: string | null }>('analysis', e => {
-      if (e.payload.status === 'done' || e.payload.status === 'failed') { seen[e.payload.id] = e.payload.status + (e.payload.message ? `: ${e.payload.message}` : ''); }
-      if (Object.keys(seen).length === tracks.length) done(seen);
-    });
-  });
-  const began = performance.now();
-  document.querySelectorAll<HTMLButtonElement>('.dj-browser__bar .dj-btn').forEach(b => { if (/Analyse all|آنالیز همه/.test(b.textContent ?? '')) b.click(); });
-  r.analysis = await Promise.race([finished, wait(300000).then(() => 'timeout')]);
-  r.analysisSeconds = Math.round((performance.now() - began) / 1000);
-  const first = tracks[0];
-  const saved = await fetch(`/api/playback/analysis?id=${encodeURIComponent(first.id)}`).then(x => x.json()).catch(e => ({ error: String(e) }));
-  const data = saved.tracks?.[first.id];
-  r.saved = data ? { bpm: data.features.bpm, energy: data.features.energy, lufs: data.features.integratedLufs, beats: data.beatsMs.length, downbeats: data.downbeatsMs.length, vocals: data.vocalRegions.length, start: data.audioStartMs } : saved;
-  await wait(1000);
-  r.bpmInRow = document.querySelector('.dj-table--desktop .dj-table__row span:nth-child(5)')?.textContent;
-  r.analysedTags = document.querySelectorAll('.dj-row-tag--muted').length;
-  await engine.decks[0].load({ id: first.id, name: first.title, artist: first.artist, link: `local-track:${first.id}`, image: `/api/local-art/${encodeURIComponent(first.id)}` });
-  await until('deck ready', () => engine.decks[0].state.status === 'ready' || engine.decks[0].state.status === 'error', 60000).catch(() => undefined);
-  r.deck = { status: engine.decks[0].state.status, bpm: engine.decks[0].state.bpm, vocals: engine.decks[0].state.vocals?.length ?? null, seconds: Math.round(engine.decks[0].state.duration) };
-  r.saveOfflineShownForLocal = !!document.querySelector('.dj-deck') && [...document.querySelectorAll('button')].some(b => /Save offline/.test(b.textContent ?? ''));
-  await call('library_remove_folder', { folderId: id });
+  r.rowsAfter = rows().map(x => x.textContent);
+  // Its stems, and a part taken out.
+  if ((window as { __CASSETT_SELFTEST_STEMS__?: boolean }).__CASSETT_SELFTEST_STEMS__) {
+    const { mute, separate } = await import('./dj/stem-state');
+    const deck = engine.decks[1], ready = new Promise<string>(done => { void listen<{ status: string; message: string | null }>('stems', e => { if (/ready|failed/.test(e.payload.status)) done(`${e.payload.status} ${e.payload.message ?? ''}`); }); });
+    document.querySelector<HTMLButtonElement>('[aria-label="Stems"][aria-pressed="false"]')?.click();
+    separate(1);
+    r.stems = await Promise.race([ready, wait(600000).then(() => 'timeout')]);
+    await deck.play();
+    await wait(800);
+    const most = async () => { let peak = 0; for (let i = 0; i < 50; i++) { await wait(20); peak = Math.max(peak, level(deck.preMeter)); } return peak; };
+    r.stemPads = document.querySelectorAll('.dj-stem').length;
+    r.stemPeaks = { all: await most(), none: (mute(1, [0, 1, 2, 3]), await wait(300), await most()) };
+    deck.pause();
+    await invoke('stems_clear', { track: deck.state.track!.id });
+  }
+  await removeFolder(id);
   return r;
 }
 
@@ -309,7 +389,7 @@ async function shell(r: Record<string, unknown>) {
     r.chromeHeight = getComputedStyle(document.querySelector('.window-chrome')!).height;
     r.searchBox = { rect: [b.left, b.top, b.width, b.height].map(Math.round), hits: [b.top + 2, b.top + b.height / 2, b.bottom - 2].map(y => {
       const el = document.elementsFromPoint(b.left + b.width / 2, y).find(e => !e.closest('.notification-layer'));
-      return el === box || box.contains(el) || el?.contains(box) && el.tagName === 'LABEL' ? 'input' : `${el?.tagName}.${String(el?.className).slice(0, 60)}`;
+      return el === box || box.contains(el ?? null) || el?.contains(box) && el.tagName === 'LABEL' ? 'input' : `${el?.tagName}.${String(el?.className).slice(0, 60)}`;
     }) };
   }
   const found = await fetch('/api/v3/search?q=music').then(x => x.json());
@@ -333,6 +413,7 @@ async function run() {
   if ((window as { __CASSETT_SELFTEST_TRACK__?: string }).__CASSETT_SELFTEST_TRACK__ === 'calls') return requests(r);
   if ((window as { __CASSETT_SELFTEST_TRACK__?: string }).__CASSETT_SELFTEST_TRACK__ === 'library') return libraryTest(r);
   if ((window as { __CASSETT_SELFTEST_TRACK__?: string }).__CASSETT_SELFTEST_TRACK__ === 'dj') return djPage(r);
+  if ((window as { __CASSETT_SELFTEST_TRACK__?: string }).__CASSETT_SELFTEST_TRACK__ === 'script') return script();
   if ((window as { __CASSETT_SELFTEST_TRACK__?: string }).__CASSETT_SELFTEST_TRACK__ === 'signedin') return signedIn(r);
   if ((window as { __CASSETT_SELFTEST_TRACK__?: string }).__CASSETT_SELFTEST_TRACK__ === 'caps') return capabilities(r);
   if ((window as { __CASSETT_SELFTEST_TRACK__?: string }).__CASSETT_SELFTEST_TRACK__ === 'downloads') return downloads(r);
@@ -349,97 +430,6 @@ async function run() {
     r.midiFirst = got[0];
     return r;
   }
-  r.outputs = await invoke<{ name: string }[]>('audio_list_outputs').then(l => l.map(d => d.name));
-
-  log(`outputs ok; root children ${document.getElementById('root')?.childElementCount}`);
-  const search = await until('search box', () => document.querySelector<HTMLInputElement>('input[type=search]'));
-  search.focus();
-  setValue(search, 'music');
-  const loaders = await until('search rows', () => {
-    const a = document.querySelector<HTMLButtonElement>('button[aria-label$="on deck A"]');
-    const all = document.querySelectorAll<HTMLButtonElement>('button[aria-label$="on deck B"]');
-    return a && all.length > 1 ? { a, b: all[1] } : null;
-  });
-  log('rows');
-  r.searchRows = document.querySelectorAll('.dj-table__row').length;
-  const files = String((window as { __CASSETT_SELFTEST_TRACK__?: string }).__CASSETT_SELFTEST_TRACK__).split('|');
-  type Loader = { load(track: { id: string; name: string; artist: string; link: string }): Promise<void>; state: { status: string; progress: number } };
-  const engine = (window as unknown as { __CASSETT_ENGINE__: { decks: Loader[] } }).__CASSETT_ENGINE__;
-  if (files.length === 2) {
-    files.forEach((file, deck) => void engine.decks[deck].load({ id: `local${deck}`, name: file, artist: 'test', link: `file://${file}` }));
-  } else {
-    loaders.a.click();
-    loaders.b.click();
-    const ticker = setInterval(() => log(`progress ${engine.decks.map(d => `${d.state.status} ${d.state.progress.toFixed(2)}`).join(' / ')}`), 20_000);
-    setTimeout(() => clearInterval(ticker), 400_000);
-  }
-  const plays = () => [...document.querySelectorAll<HTMLButtonElement>('.dj-btn--play')];
-  const started = performance.now();
-  await until('both decks ready', () => plays().length === 2 && plays().every(p => !p.disabled), 400_000);
-  r.bothDecksLoadedMs = Math.round(performance.now() - started);
-
-  log('loaded');
-  const canvases = [...document.querySelectorAll<HTMLCanvasElement>('canvas')];
-  r.waveforms = canvases.map(c => ({ w: c.width, h: c.height, colours: paintedPixels(c) }));
-
-  const ranges = [...document.querySelectorAll<HTMLInputElement>('input[type=range]')];
-  r.sliders = ranges.length;
-  const volume = ranges.filter(x => x.getAttribute('aria-label') === 'Volume');
-  volume.forEach(x => setValue(x, '0.15'));
-  const fader = document.querySelector<HTMLInputElement>('input[aria-label="Crossfader"]')!;
-  setValue(fader, '-0.5');
-  await wait(100);
-  r.crossfaderAfterMove = fader.value;
-
-  type Status = { positions: number[]; playing: boolean[]; stream_errors: number; headset_underruns: number; master_reported_ms: number; headset_reported_ms: number; master_rate: number; headset_rate: number };
-  const status = () => invoke<Status>('audio_status');
-  plays()[0].click();
-  await wait(1000);
-  const before = await status();
-  await wait(3000);
-  const after = await status();
-  r.rustPositionMoved = after.positions[0] - before.positions[0];
-  r.status = after;
-  r.waveformsWhilePlaying = canvases.map(c => paintedPixels(c));
-  // Into the body of the song, then through every effect and a change of output device, from the real API.
-  type Live = { seek(s: number): void; position(): number; setEffect(n: string | null): void; setEffectPad(x: number, y: number): void; meter: { peak: number } };
-  const console_ = (window as unknown as { __CASSETT_ENGINE__: { decks: Live[]; masterMeter: { peak: number }; state: { settings: object }; applySettings(s: object): void } }).__CASSETT_ENGINE__;
-  const live = console_.decks[0];
-  live.seek(120);
-  let loudest = 0;
-  for (let i = 0; i < 40; i++) { await wait(25); loudest = Math.max(loudest, console_.masterMeter.peak); }
-  r.masterPeakMidSong = loudest;
-  const fxPeaks: Record<string, number> = {};
-  for (const name of ['echo', 'pingpong', 'reverb', 'flanger', 'phaser', 'vibrato', 'crush', 'slicer', 'blast', 'kick', 'clap', 'blower', 'sweep', 'roll', 'brake', 'reverse', 'masher', 'looper', 'pitcher', 'speed']) {
-    live.setEffect(name);
-    live.setEffectPad(.6, .7);
-    let peak = 0;
-    for (let i = 0; i < 12; i++) { await wait(25); peak = Math.max(peak, console_.masterMeter.peak); }
-    fxPeaks[name] = Math.round(peak * 1000) / 1000;
-    live.setEffect(null);
-    await wait(60);
-  }
-  r.fxPeaks = fxPeaks;
-  r.positionAfterFx = live.position();
-  const devices = await invoke<{ id: string; name: string }[]>('audio_list_outputs');
-  const monitor = devices.find(d => d.name.includes('HyperDisplay'));
-  if (monitor) {
-    console_.applySettings({ ...console_.state.settings, headsetDevice: monitor.id });
-    await wait(1000);
-    const moved = await status();
-    r.headsetAfterSwitch = { rate: moved.headset_rate, callbacks: moved.master_callbacks, frames: moved.headset_callback_frames, stillPlaying: moved.playing[0], errors: moved.stream_errors, underruns: moved.headset_underruns };
-    console_.applySettings({ ...console_.state.settings, headsetDevice: '' });
-    await wait(300);
-  }
-  plays()[0].click();
-  const paused = await status();
-  await wait(2000);
-  r.coastedAfterPause = (await status()).positions[0] - paused.positions[0];
-  r.deckAPausedOn = plays()[0].dataset.on;
-  plays()[1].click();
-  await wait(1500);
-  r.deckBPosition = (await status()).positions[1];
-  plays()[1].click();
   return r;
 }
 

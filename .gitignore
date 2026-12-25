@@ -4,3 +4,4 @@ src-tauri/target
 # Fetched by tools/fetch-onnxruntime.sh (locally and in CI), never committed.
 src-tauri/resources/*.dylib
 src-tauri/resources/windows/
+src-tauri/resources/linux/

@@ -1,81 +1,100 @@
-import type { DjTrack } from '@/lib/dj/engine';
+import { invoke } from '@tauri-apps/api/core';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { DRAG_TYPE } from '@/components/dj/Browser';
+import { enqueue } from '@/lib/dj/queue';
+import { openFolder } from './desktop';
+import { toLocalTrack, type LocalRow } from './library';
 
 /**
- * Dragging inside the console, done with the pointer rather than HTML drag and drop, which the
- * window keeps for files coming in from Finder. Targets mark themselves in the markup:
- * `data-deck-drop="0|1"` (a deck), `data-queue-row="<index>"` (a row of the queue),
- * `data-queue-drop` (anywhere that adds to the queue) and `data-playlist-drop="<id>"` (a local playlist).
+ * The window keeps the system's drag and drop for files that come in from Finder, so a page gets
+ * none of its own. The console drags songs with it, everywhere: here the same events are made
+ * from the pointer, and its own code answers them as in a browser.
  */
-export type DropTarget = { kind: 'deck'; deck: 0 | 1 } | { kind: 'queue-row'; index: number } | { kind: 'queue' } | { kind: 'playlist'; id: number } | { kind: 'library' } | null;
+const send = (type: string, to: EventTarget, at: { clientX: number; clientY: number }, dataTransfer: DataTransfer, relatedTarget: EventTarget | null = null) =>
+  !to.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, composed: true, clientX: at.clientX, clientY: at.clientY, dataTransfer, relatedTarget }));
 
-export function targetAt(x: number, y: number): DropTarget {
-  const el = document.elementFromPoint(x, y);
-  const deck = el?.closest<HTMLElement>('[data-deck-drop]');
-  if (deck) return { kind: 'deck', deck: deck.dataset.deckDrop === '1' ? 1 : 0 };
-  // The timeline: deck A's strip on top, B's underneath.
-  const timeline = el?.closest<HTMLElement>('[data-timeline-drop]');
-  if (timeline) { const box = timeline.getBoundingClientRect(); return { kind: 'deck', deck: y - box.top < box.height / 2 ? 0 : 1 }; }
-  const row = el?.closest<HTMLElement>('[data-queue-row]');
-  if (row) return { kind: 'queue-row', index: Number(row.dataset.queueRow) };
-  if (el?.closest('[data-queue-drop]')) return { kind: 'queue' };
-  const playlist = el?.closest<HTMLElement>('[data-playlist-drop]');
-  if (playlist) return { kind: 'playlist', id: Number(playlist.dataset.playlistDrop) };
-  if (el?.closest('.dj-browser')) return { kind: 'library' };
-  return null;
+function follow(data: DataTransfer) {
+  let over: Element | null = null, taken = false;
+  return {
+    move(at: { clientX: number; clientY: number }) {
+      const now = document.elementFromPoint(at.clientX, at.clientY);
+      if (now !== over) {
+        if (now) send('dragenter', now, at, data);
+        if (over) send('dragleave', over, at, data, now);
+        over = now;
+      }
+      taken = !!over && send('dragover', over, at, data);
+    },
+    drop(at: { clientX: number; clientY: number }) { if (over) send(taken ? 'drop' : 'dragleave', over, at, data); over = null; },
+    leave(at: { clientX: number; clientY: number }) { if (over) send('dragleave', over, at, data); over = null; },
+  };
 }
 
-/** Lights up whatever is under the pointer; null clears it. */
-let lit: HTMLElement | null = null;
-export function light(x: number | null, y = 0) {
-  const el = x == null ? null : document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-deck-drop], [data-timeline-drop], [data-queue-row], [data-queue-drop], [data-playlist-drop]') ?? null;
-  if (el === lit) return;
-  lit?.removeAttribute('data-drop-over');
-  lit = el;
-  lit?.setAttribute('data-drop-over', '');
-}
+export function installDrag() {
+  const inside = (e: Event) => (e.target as Element | null)?.closest?.('.dj') ?? null;
+  // The browser's own drag would take the pointer away, and never drop.
+  addEventListener('dragstart', e => { if (e.isTrusted && inside(e)) e.preventDefault(); }, true);
+  addEventListener('pointerdown', start => {
+    const row = (start.target as Element).closest?.<HTMLElement>('[draggable=true]');
+    if (start.button !== 0 || start.pointerType === 'touch' || !row || !inside(start) || (start.target as Element).closest('input, select, .dj-table__load, .dj-row-queue')) return;
+    let ghost: HTMLElement | null = null, drag: ReturnType<typeof follow> | null = null;
+    const move = (e: PointerEvent) => {
+      if (!drag) {
+        if (Math.hypot(e.clientX - start.clientX, e.clientY - start.clientY) < 5) return;
+        const data = new DataTransfer();
+        if (send('dragstart', row, start, data)) { end(e); return; }
+        drag = follow(data);
+        ghost = Object.assign(document.createElement('div'), { className: 'dj-drag-ghost' });
+        const raw = data.getData(DRAG_TYPE), song = raw && JSON.parse(raw) as { name: string; artist?: string };
+        ghost.textContent = song ? [song.name, song.artist].filter(Boolean).join(' – ') : row.textContent;
+        document.body.append(ghost);
+        document.body.dataset.dragging = '';
+        getSelection()?.removeAllRanges();
+      }
+      ghost!.style.transform = `translate(${e.clientX + 12}px, ${e.clientY + 10}px)`;
+      drag.move(e);
+    };
+    const end = (e: PointerEvent) => {
+      for (const [type, fn] of [['pointermove', move], ['pointerup', end], ['pointercancel', end]] as const) removeEventListener(type, fn);
+      if (!drag) return;
+      ghost?.remove();
+      delete document.body.dataset.dragging;
+      if (e.type === 'pointerup') { drag.move(e); drag.drop(e); } else drag.leave(e);
+      send('dragend', row, e, new DataTransfer());
+      // The click that ends a drag is none.
+      const no = (click: Event) => { click.stopPropagation(); click.preventDefault(); };
+      addEventListener('click', no, { capture: true, once: true });
+      setTimeout(() => removeEventListener('click', no, true), 0);
+    };
+    addEventListener('pointermove', move);
+    addEventListener('pointerup', end);
+    addEventListener('pointercancel', end);
+  }, true);
 
-/**
- * Starts a drag from a row once the pointer has moved a few pixels, so a click stays a click.
- * `drop` gets where it landed.
- */
-export function dragRow(event: React.PointerEvent, track: DjTrack, drop: (target: DropTarget) => void) {
-  if (event.button !== 0 || (event.target as HTMLElement).closest('button, input, a')) return;
-  // Without this WebKit starts selecting text or its own drag, and the release never arrives.
-  event.preventDefault();
-  const row = event.currentTarget as HTMLElement;
-  const pointer = event.pointerId;
-  try { row.setPointerCapture(pointer); } catch { /* Already released. */ }
-  const start = { x: event.clientX, y: event.clientY };
-  let ghost: HTMLDivElement | null = null;
-  const move = (e: PointerEvent) => {
-    if (!ghost) {
-      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < 5) return;
-      ghost = document.createElement('div');
-      ghost.className = 'dj-drag-ghost';
-      ghost.textContent = track.artist ? `${track.name} — ${track.artist}` : track.name;
-      document.body.appendChild(ghost);
-      document.body.dataset.dragging = '';
+  // From Finder: a song goes to the deck it is dropped on, more of them to the queue, and a folder joins the library.
+  let files: ReturnType<typeof follow> | null = null, last = { clientX: 0, clientY: 0 };
+  void getCurrentWebview().onDragDropEvent(async ({ payload: p }) => {
+    if (!document.querySelector('.dj')) return;
+    if (p.type === 'leave') { files?.leave(last); files = null; return; }
+    const ratio = devicePixelRatio || 1, at = last = { clientX: p.position.x / ratio, clientY: p.position.y / ratio };
+    if (p.type !== 'drop') {
+      if (!files) { const some = new DataTransfer(); some.setData(DRAG_TYPE, ''); files = follow(some); }
+      files.move(at);
+      return;
     }
-    ghost.style.transform = `translate(${e.clientX + 12}px, ${e.clientY + 10}px)`;
-    light(e.clientX, e.clientY);
-  };
-  let done = false;
-  const end = (e: PointerEvent) => {
-    if (done || e.pointerId !== pointer) return;
-    done = true;
-    window.removeEventListener('pointermove', move);
-    window.removeEventListener('pointerup', end);
-    window.removeEventListener('pointercancel', end);
-    row.removeEventListener('lostpointercapture', end);
-    try { row.releasePointerCapture(pointer); } catch { /* Already released. */ }
-    light(null);
-    delete document.body.dataset.dragging;
-    if (!ghost) return;
-    ghost.remove();
-    if (e.type === 'pointerup') drop(targetAt(e.clientX, e.clientY));
-  };
-  window.addEventListener('pointermove', move);
-  window.addEventListener('pointerup', end);
-  window.addEventListener('pointercancel', end);
-  row.addEventListener('lostpointercapture', end);
+    files?.leave(at);
+    files = null;
+    const dropped = await invoke<{ folders: string[]; tracks: LocalRow[] }>('library_drop', { paths: p.paths }).catch(() => null);
+    if (!dropped) return;
+    const songs = dropped.tracks.map(toLocalTrack), first = songs[0], target = document.elementFromPoint(at.clientX, at.clientY);
+    if (first && target && !target.closest('.dj-browser, .dj-side, .dj-auto')) {
+      const data = new DataTransfer();
+      data.setData(DRAG_TYPE, JSON.stringify(first));
+      const deck = follow(data);
+      deck.move(at);
+      deck.drop(at);
+      enqueue(songs.slice(1));
+    } else if (first) enqueue(songs);
+    for (const folder of dropped.folders) await openFolder(folder).catch(() => undefined);
+  });
 }

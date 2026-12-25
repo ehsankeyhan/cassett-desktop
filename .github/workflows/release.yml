@@ -1,10 +1,11 @@
-# Builds the desktop app for Apple Silicon, Intel Macs and Windows, and puts the three installers
+# Builds the desktop app for Apple Silicon, Intel Macs, Windows and Linux, and puts the installers
 # on Cassett's storage under fixed names (the bucket keeps the versions):
 #   downloads/desktop/applesilicon.dmg
 #   downloads/desktop/appleintel.dmg
 #   downloads/desktop/windows.exe
+#   downloads/desktop/linux.AppImage   one file for Debian, Ubuntu, Fedora and the rest
 # plus what the in-app updater reads: latest.json and the signed update bundles beside it
-# (applesilicon.app.tar.gz, appleintel.app.tar.gz, windows.exe, each with a .sig).
+# (applesilicon.app.tar.gz, appleintel.app.tar.gz, windows.exe, linux.AppImage, each with a .sig).
 #
 # Run it from the Actions tab (Run workflow). It needs these repository secrets:
 #   WEB_REPO_TOKEN        read access to ehsankeyhan/cassett-iran (the console is the web app's code)
@@ -27,6 +28,10 @@ on:
         description: cassett-iran branch or commit to build with
         required: false
         default: ''
+      publish:
+        description: Put the installers on Cassett's storage; off, they are only built and tried
+        type: boolean
+        default: true
 
 concurrency:
   group: desktop-release
@@ -63,6 +68,13 @@ jobs:
             config: ''
             bundle: nsis
             artifact: windows.exe
+          # The oldest Ubuntu there is: what is built on it runs on every newer system.
+          - name: Linux
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            config: ''
+            bundle: appimage
+            artifact: linux.AppImage
     defaults:
       run:
         shell: bash
@@ -95,6 +107,16 @@ jobs:
           workspaces: cassett-desktop/src-tauri -> target
           key: ${{ matrix.target }}
 
+      # WebKitGTK for the window, ALSA for sound and MIDI, D-Bus for the media keys, and the
+      # GStreamer plugins (AAC among them) that go into the AppImage with it.
+      - name: Install system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
+            libayatana-appindicator3-dev libasound2-dev libdbus-1-dev libssl-dev libclang-dev patchelf xdg-utils file \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+
       - name: Install web dependencies
         working-directory: cassett-iran
         run: npm ci --ignore-scripts --no-audit --no-fund
@@ -112,12 +134,23 @@ jobs:
           path: |
             cassett-desktop/src-tauri/resources/*.dylib
             cassett-desktop/src-tauri/resources/windows
+            cassett-desktop/src-tauri/resources/linux
           key: ort-${{ runner.os }}-${{ hashFiles('cassett-desktop/tools/fetch-onnxruntime.sh', 'cassett-desktop/.github/workflows/release.yml') }}
 
       - name: Fetch ONNX Runtime (macOS)
         if: runner.os == 'macOS' && steps.ort.outputs.cache-hit != 'true'
         working-directory: cassett-desktop
         run: zsh tools/fetch-onnxruntime.sh
+
+      - name: Fetch ONNX Runtime (Linux)
+        if: runner.os == 'Linux' && steps.ort.outputs.cache-hit != 'true'
+        working-directory: cassett-desktop
+        run: |
+          mkdir -p src-tauri/resources/linux
+          curl -fsSL --retry 8 --retry-delay 5 --retry-all-errors -o "$RUNNER_TEMP/ort.tgz" \
+            https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-1.23.2.tgz
+          tar -xzf "$RUNNER_TEMP/ort.tgz" -C "$RUNNER_TEMP"
+          cp -L "$RUNNER_TEMP/onnxruntime-linux-x64-1.23.2/lib/libonnxruntime.so" src-tauri/resources/linux/
 
       - name: Fetch ONNX Runtime and DirectML (Windows)
         if: runner.os == 'Windows' && steps.ort.outputs.cache-hit != 'true'
@@ -208,6 +241,40 @@ jobs:
           cp "$exe.sig" "$RUNNER_TEMP/${{ matrix.artifact }}.sig"
           ls -lh "$RUNNER_TEMP/${{ matrix.artifact }}"
 
+      - name: Collect AppImage (Linux)
+        if: runner.os == 'Linux'
+        working-directory: cassett-desktop
+        run: |
+          image=$(ls src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage | head -1)
+          cp "$image" "$RUNNER_TEMP/${{ matrix.artifact }}"
+          cp "$image.sig" "$RUNNER_TEMP/${{ matrix.artifact }}.sig"
+          ls -lh "$RUNNER_TEMP/${{ matrix.artifact }}"
+
+      # One file for all of them only if it opens on all of them: on each system, with no more than a
+      # desktop has anyway, the window and the page in it must come up and stay up.
+      - name: Open it on Debian and Fedora (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cat > "$RUNNER_TEMP/open.sh" <<'EOF'
+          set -e
+          if command -v apt-get >/dev/null; then
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends xvfb xauth dbus procps libgtk-3-0 libasound2 libgl1 libegl1 libgbm1 >/dev/null
+          else
+            dnf install -q -y xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon procps-ng gtk3 alsa-lib mesa-libGL mesa-libEGL mesa-libgbm >/dev/null
+          fi
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          xvfb-run -a dbus-run-session -- /app/linux.AppImage > /tmp/log 2>&1 &
+          for i in $(seq 60); do sleep 1; pgrep -f WebKitWebProcess >/dev/null && break; done
+          sleep 15
+          if pgrep -f WebKitWebProcess >/dev/null && pgrep -f cassett-desktop >/dev/null; then echo "opens"; else cat /tmp/log; exit 1; fi
+          EOF
+          chmod +x "$RUNNER_TEMP/linux.AppImage"
+          for system in debian:12 debian:13 fedora:latest; do
+            echo "== $system"
+            docker run --rm -v "$RUNNER_TEMP:/app:ro" "$system" bash /app/open.sh
+          done
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
@@ -222,7 +289,7 @@ jobs:
     name: Upload to storage
     needs: build
     # Whatever built goes up, even if another platform failed.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && inputs.publish }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -246,6 +313,7 @@ jobs:
               *.dmg) type=application/x-apple-diskimage ;;
               *.exe) type=application/vnd.microsoft.portable-executable ;;
               *.tar.gz) type=application/gzip ;;
+              *.AppImage) type=application/vnd.appimage ;;
               *.sig) type=text/plain ;;
               *) continue ;;
             esac
@@ -277,6 +345,7 @@ jobs:
           add darwin-aarch64 applesilicon.app.tar.gz
           add darwin-x86_64 appleintel.app.tar.gz
           add windows-x86_64 windows.exe
+          add linux-x86_64 linux.AppImage
           [ "$platforms" != '{}' ] || { echo "nothing built, no manifest"; exit 0; }
           jq -n --arg v "$VERSION" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson p "$platforms" \
             '{version: $v, pub_date: $date, notes: "", platforms: $p}' > latest.json

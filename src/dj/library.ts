@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useSyncExternalStore } from 'react';
 import type { DjTrack } from '@/lib/dj/engine';
 
 /** The DJ's library on this computer: folders, their songs, and what is known about each song. */
@@ -36,17 +36,15 @@ const refresh = () => invoke<{ stems: string[]; analysed: string[] }>('library_k
   .catch(() => undefined);
 void refresh();
 void listen('library-known', () => void refresh());
+export const knownSongs = () => known;
+export const onKnown = (fn: () => void) => { listeners.add(fn); };
 export const useKnown = () => useSyncExternalStore(fn => { listeners.add(fn); return () => { listeners.delete(fn); }; }, () => known);
 
-/** A folder's scan as it runs: done of total, or null when idle. */
-export function useScan(folderId: number | null) {
-  const [scan, setScan] = useState<{ done: number; total: number } | null>(null);
-  useEffect(() => {
-    const stop = listen<{ folder_id: number; done: number; total: number; finished: boolean }>('library-scan', event => {
-      if (event.payload.folder_id !== folderId) return;
-      setScan(event.payload.finished ? null : { done: event.payload.done, total: event.payload.total });
-    });
-    return () => { void stop.then(off => off()); };
-  }, [folderId]);
-  return scan;
-}
+/** The folders being read now, and how far along each is. */
+let scans = new Map<number, { done: number; total: number }>();
+void listen<{ folder_id: number; done: number; total: number; finished: boolean }>('library-scan', ({ payload }) => {
+  scans = new Map(scans);
+  if (payload.finished) scans.delete(payload.folder_id); else scans.set(payload.folder_id, payload);
+  listeners.forEach(fn => fn());
+});
+export const useScans = () => useSyncExternalStore(fn => { listeners.add(fn); return () => { listeners.delete(fn); }; }, () => scans);

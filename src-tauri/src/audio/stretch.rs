@@ -53,9 +53,6 @@ impl Stretcher {
         }
     }
 
-    pub fn latency_frames(&self) -> usize {
-        unsafe { rubberband_get_start_delay(self.state) as usize }
-    }
 
     /// Fills `out` (interleaved stereo), asking `source` for the next source frame as needed.
     pub fn render(&mut self, mut source: impl FnMut() -> [f32; 2], out: &mut [f32]) {

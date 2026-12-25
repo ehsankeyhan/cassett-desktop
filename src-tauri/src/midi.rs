@@ -1,6 +1,7 @@
 //! MIDI controllers, for the Web MIDI stand-in in `src/desktop-midi.ts` (WebKit has no Web MIDI).
 
 use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering::SeqCst}, Arc, Condvar};
+use crate::audio::graph::Batch;
 use crate::commands::AudioState;
 use crate::desk::{Binding, Now, Pads, Routes};
 use std::sync::atomic::Ordering::Relaxed;
@@ -102,8 +103,7 @@ pub fn midi_listen(state: State<MidiState>, audio: State<AudioState>, id: String
     let (midi, ports) = input_ports()?;
     let (_, _, port) = ports.iter().find(|(port_id, ..)| *port_id == id).ok_or("midi input gone")?;
     let pending: Arc<(Mutex<Vec<(u64, Vec<u8>)>>, Condvar)> = Arc::default();
-    let (routes, desk, engine) = (state.routes(&id), audio.desk.clone(), audio.engine.clone());
-    let meters = engine.lock().map_err(|e| e.to_string())?.meters();
+    let (routes, desk, engine, positions) = (state.routes(&id), audio.desk.clone(), audio.engine.clone(), audio.positions.clone());
     let incoming = pending.clone();
     let connection = midi
         .connect(port, "cassett-in", move |_, bytes, _| {
@@ -111,12 +111,12 @@ pub fn midi_listen(state: State<MidiState>, audio: State<AudioState>, id: String
             // A fader, knob or platter: to the engine from here, before the page hears of it.
             let moved = routes.lock().ok().and_then(|mut routes| routes.read(bytes).map(|read| (read, routes.jog_ticks())));
             if let Some(((action, amount), jog_ticks)) = moved {
-                let now = Now { positions: [0, 1].map(|d| f64::from_bits(meters.decks[d].position.load(Relaxed))), jog_ticks };
+                let now = Now { positions: std::array::from_fn(|d| f64::from_bits(positions[d].load(Relaxed))), jog_ticks };
                 // The desk, then the engine, as the page's own requests take them.
                 if let Ok(mut desk) = desk.lock() {
-                    let commands = desk.hardware(number, action, amount, &now);
-                    if !commands.is_empty() {
-                        if let Ok(mut engine) = engine.lock() { for command in commands { let _ = engine.send(command); } }
+                    let ops = desk.hardware(number, action, amount, &now);
+                    if !ops.is_empty() {
+                        if let Ok(mut engine) = engine.lock() { let _ = engine.send(Batch { ops, plan: None }); }
                     }
                 }
             }
@@ -132,7 +132,7 @@ pub fn midi_listen(state: State<MidiState>, audio: State<AudioState>, id: String
         while !stopped.load(SeqCst) {
             let Ok(guard) = queue.lock() else { return };
             // Sleeps until a message comes (or a moment passes, to notice a stop).
-            let Ok((mut guard, _)) = ready.wait_timeout_while(guard, std::time::Duration::from_millis(200), |q| q.is_empty()) else { return };
+            let Ok((guard, _)) = ready.wait_timeout_while(guard, std::time::Duration::from_millis(200), |q| q.is_empty()) else { return };
             if guard.is_empty() { continue; }
             drop(guard);
             // A short gather so a burst goes as one batch.

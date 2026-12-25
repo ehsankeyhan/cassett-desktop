@@ -1,7 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useSyncExternalStore } from 'react';
-import type { DjTrack } from '@/lib/dj/engine';
+import { CUES } from '@/lib/dj/cues';
+import type { DjDeck, DjEngine, DjTrack } from '@/lib/dj/engine';
 
 /**
  * Analysis done on this computer, with the same models and the same result shape as Cassett's
@@ -40,3 +41,31 @@ void invoke<boolean>('analysis_pause').then(now => { paused = now; publish(); })
 void listen<boolean>('analysis-paused', event => { paused = event.payload; publish(); });
 export const pauseAnalysis = (on: boolean) => invoke('analysis_pause', { paused: on });
 export const useAnalysisPaused = () => useSyncExternalStore(fn => { listeners.add(fn); return () => { listeners.delete(fn); }; }, () => paused);
+
+/**
+ * The analysis's hot cues go on a song whose pads are still empty, as soon as it is loaded or
+ * analysed. Analysed while on a deck, its grid, key, vocals and loudness change under the music.
+ */
+export function watchCues(engine: DjEngine) {
+  type Inner = { patch: (next: Partial<DjDeck['state']>) => void; refreshAnalysis: () => Promise<void> };
+  const last = new Map<DjDeck, string>();
+  const fill = async (deck: DjDeck, id: string) => {
+    const found = await invoke<Record<string, { hotCues?: { ms: number }[] }>>('library_analysis', { ids: [id] }).catch(() => ({} as Record<string, { hotCues?: { ms: number }[] }>));
+    const cues = found[id]?.hotCues;
+    if (!cues?.length || deck.state.track?.id !== id || deck.state.hotCues.some(cue => cue != null)) return;
+    (deck as unknown as Inner).patch({ hotCues: Array.from({ length: CUES }, (_, i) => cues[i] ? cues[i].ms / 1000 : null) });
+  };
+  const look = () => engine.decks.forEach(deck => {
+    if (!last.has(deck)) { last.set(deck, ''); deck.subscribe(look); }
+    const id = deck.state.status === 'ready' ? deck.state.track?.id ?? '' : '';
+    if (id === last.get(deck)) return;
+    last.set(deck, id);
+    if (id) void fill(deck, id);
+  });
+  engine.subscribe(look);
+  look();
+  const off = listen<{ id: string; status: string }>('analysis', ({ payload: { id, status } }) => {
+    if ((engine.context.state as string) === 'closed') { void off.then(stop => stop()); return; }
+    if (status === 'done') engine.decks.filter(deck => deck.state.track?.id === id).forEach(deck => { void (deck as unknown as Inner).refreshAnalysis().then(() => fill(deck, id)); });
+  });
+}

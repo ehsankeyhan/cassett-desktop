@@ -1,5 +1,6 @@
 //! Whole-file decode with symphonia: DJ decks need instant seeking, so tracks live in memory.
 
+use std::sync::atomic::{AtomicBool, AtomicI16, Ordering::{Acquire, Relaxed, Release}};
 use std::io::Cursor;
 use symphonia::core::{
     codecs::audio::AudioDecoderOptions,
@@ -35,6 +36,45 @@ impl Pcm {
         }).collect();
         Self { samples, rate: track.rate, scale: Self::SCALE * headroom }
     }
+}
+
+/// A song's four parts, as they are separated: what is there already plays while the rest is on its
+/// way. One thread writes, the audio thread reads.
+pub struct Stems {
+    parts: [Vec<AtomicI16>; 4],
+    pub rate: u32,
+    /// Frames in one piece of the song, and which pieces are there.
+    piece: usize,
+    there: Vec<AtomicBool>,
+}
+
+impl Stems {
+    /// Twice full scale: a part can be louder than the song it was in.
+    const SCALE: f32 = 2.0 / 32768.0;
+
+    pub fn empty(frames: usize, rate: u32, piece: usize) -> Self {
+        let part = || std::iter::repeat_with(|| AtomicI16::new(0)).take(frames * 2).collect();
+        Self { parts: [part(), part(), part(), part()], rate, piece, there: (0..frames.div_ceil(piece).max(1)).map(|_| AtomicBool::new(false)).collect() }
+    }
+
+    pub fn from_tracks(tracks: &[Track; 4]) -> Self {
+        let stems = Self::empty(tracks.iter().map(Track::frames).max().unwrap_or(0), tracks[0].rate, usize::MAX);
+        for (part, track) in tracks.iter().enumerate() { for (i, v) in track.samples.iter().enumerate() { stems.put(part, i, *v); } }
+        stems.arrived(0);
+        stems
+    }
+
+    /// `index` counts interleaved samples.
+    #[inline]
+    pub fn put(&self, part: usize, index: usize, value: f32) {
+        if let Some(slot) = self.parts[part].get(index) { slot.store((value / Self::SCALE).round() as i16, Relaxed); }
+    }
+    pub fn arrived(&self, piece: usize) { if let Some(there) = self.there.get(piece) { there.store(true, Release); } }
+
+    #[inline]
+    pub fn at(&self, part: usize, index: usize) -> f32 { self.parts[part].get(index).map_or(0.0, |v| v.load(Relaxed) as f32 * Self::SCALE) }
+    #[inline]
+    pub fn has(&self, frame: usize) -> bool { self.there.get(frame / self.piece).is_some_and(|there| there.load(Acquire)) }
 }
 
 pub struct Track {

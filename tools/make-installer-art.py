@@ -18,7 +18,7 @@ FONT = "/System/Library/Fonts/SFNS.ttf"
 
 BG = (17, 18, 20)
 PANEL = (28, 29, 33)
-GREEN = (209, 254, 23)
+BRAND = (255, 80, 102)
 TEXT = (242, 243, 244)
 MUTED = (143, 147, 154)
 
@@ -49,13 +49,13 @@ def dmg_background(scale):
     w, h = SIZE[0] * scale, SIZE[1] * scale
     img = Image.new("RGB", (w, h), LIGHT)
     d = ImageDraw.Draw(img)
-    # A soft green glow behind the app, the brand's colour.
+    # A soft glow behind the app, the brand's colour.
     glow = Image.new("L", (w, h), 0)
     gd = ImageDraw.Draw(glow)
     for r in range(160 * scale, 0, -4 * scale):
         gd.ellipse([APP_AT[0] * scale - r, APP_AT[1] * scale - r, APP_AT[0] * scale + r, APP_AT[1] * scale + r],
                    fill=int(70 * (1 - r / (160 * scale))))
-    img.paste(Image.new("RGB", (w, h), GREEN), mask=glow)
+    img.paste(Image.new("RGB", (w, h), BRAND), mask=glow)
     d = ImageDraw.Draw(img)
 
     title = "Install Cassett"
@@ -88,7 +88,7 @@ def nsis_sidebar():
     w, h = 164, 314
     img = Image.new("RGB", (w, h), BG)
     d = ImageDraw.Draw(img)
-    d.rectangle([0, h - 6, w, h], fill=GREEN)
+    d.rectangle([0, h - 6, w, h], fill=BRAND)
     icon = Image.open(ICON).convert("RGBA").resize((88, 88), Image.LANCZOS)
     img.paste(icon, ((w - 88) // 2, 70), icon)
     d.text((w // 2, 190), "Cassett", font=font(24, 700), fill=TEXT, anchor="mm")

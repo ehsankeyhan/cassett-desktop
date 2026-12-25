@@ -1,0 +1,25 @@
+{
+  "bundle": {
+    "resources": {
+      "resources/linux/libonnxruntime.so": "libonnxruntime.so"
+    },
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": true
+      }
+    }
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Cassett",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1024,
+        "minHeight": 640,
+        "backgroundColor": "#111214",
+        "decorations": false
+      }
+    ]
+  }
+}
