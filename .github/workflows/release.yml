@@ -259,9 +259,9 @@ jobs:
           set -e
           if command -v apt-get >/dev/null; then
             apt-get update -qq
-            DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends xvfb xauth dbus procps libgtk-3-0 libasound2 libgl1 libegl1 libgbm1 >/dev/null
+            DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends xvfb xauth dbus procps libgtk-3-0 libasound2 libgl1 libegl1 libgles2 libgbm1 >/dev/null
           else
-            dnf install -q -y xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon procps-ng gtk3 alsa-lib mesa-libGL mesa-libEGL mesa-libgbm >/dev/null
+            dnf install -q -y xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon procps-ng gtk3 alsa-lib mesa-libGL mesa-libEGL libglvnd-gles mesa-libgbm >/dev/null
           fi
           export APPIMAGE_EXTRACT_AND_RUN=1
           xvfb-run -a dbus-run-session -- /app/linux.AppImage > /tmp/log 2>&1 &
